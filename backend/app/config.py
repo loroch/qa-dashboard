@@ -119,6 +119,12 @@ class Settings(BaseSettings):
     xai_model: str = Field("grok-4")
     xai_base_url: str = Field("https://api.x.ai/v1")
 
+    # Bug Validation tab (classic K1: web client + BFF on a release branch)
+    classic_webclient_path: str = Field(r"C:\Users\Loroc\promad-cad-all\cityshob.frontend.webclient")
+    classic_bff_path: str = Field(r"C:\Users\Loroc\promad-cad-all\cityshob.frontend.bff")
+    classic_gitlab_token: str = Field("", description="GitLab token (read_repository) so the tool can git fetch on its own")
+    classic_branch: str = Field("release-3.1.1", description="Default release branch to validate against")
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [o.strip() for o in self.cors_origins.split(",")]

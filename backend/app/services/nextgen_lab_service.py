@@ -84,17 +84,23 @@ const log = (...a) => console.log('[lab]', ...a);
     await page.waitForTimeout(600);
   }
   async function login(user = CFG.user, password = CFG.password) {
-    if (!user || !password) throw new Error('No QA account configured in the hub settings');
-    await page.goto(CFG.url + '/sign-in', { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await page.locator('input[type=password]').first().waitFor({ state: 'visible', timeout: 60000 });
-    await page.locator('input[autocomplete=username], input[type=email]').first().fill(user);
-    await page.locator('input[type=password]').first().fill(password);
+    if (!user || !password) throw new Error('No QA account configured in the settings');
+    const loginPath = CFG.loginPath || '/sign-in';
+    await page.goto(CFG.url + loginPath, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const pwd = page.locator('#password, input[type=password]').first();
+    await pwd.waitFor({ state: 'visible', timeout: 60000 });   // classic K1 can take ~30 s to render the form
+    await page.locator('#email, input[autocomplete=username], input[type=email], input[name=email], input[formcontrolname=email], ' +
+                       'input[formcontrolname=username], input[name=username], input[type=text]').first().fill(user);
+    await pwd.fill(password);
     // click and wait together: waiting after a bare click can resolve before the request starts
     await Promise.all([
-      page.waitForURL(u => !String(u).includes('/sign-in'), { timeout: 30000 }),
-      page.locator('button[type=submit]').first().click(),
+      page.waitForURL(u => !String(u).includes(loginPath), { timeout: 45000 }).catch(() => {}),
+      page.locator('button[type=submit], button:has-text("Sign In"), button:has-text("Log in"), button:has-text("Login")').first().click(),
     ]);
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(2500);
+    // logged in = off the login route AND no visible password field (the app can sit on "/" before redirecting)
+    if (String(page.url()).includes(loginPath) || await pwd.isVisible().catch(() => false))
+      throw new Error('Login failed — still on the login page as ' + user);
   }
   const expect = {
     async visible(selector, ms = 15000) { await page.locator(selector).first().waitFor({ state: 'visible', timeout: ms }); },
@@ -175,7 +181,7 @@ class NextGenLabService:
             await session.commit()
             run_id = row.id
         self.live[run_id] = []
-        task = asyncio.create_task(self._execute(run_id, script, cfg, routes or DEFAULT_ROUTES))
+        task = asyncio.create_task(self._execute(run_id, script, cfg, routes or DEFAULT_ROUTES, kind))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return await self.get_run(run_id)
@@ -187,12 +193,13 @@ class NextGenLabService:
                 setattr(row, k, v)
             await session.commit()
 
-    async def _execute(self, run_id: int, script: str, cfg: dict, routes: list[str]) -> None:
+    async def _execute(self, run_id: int, script: str, cfg: dict, routes: list[str], kind_of_run: str = "script") -> None:
         LAB_DIR.mkdir(parents=True, exist_ok=True)
         js = LAB_DIR / f"run_{run_id}.js"
         js.write_text(HARNESS.replace("/*__USER_SCRIPT__*/", script), encoding="utf-8")
         lab_cfg = {"url": cfg["env"]["url"].rstrip("/"), "user": cfg["env"].get("user") or "",
                    "password": cfg["env"].get("password") or "", "routes": routes,
+                   "loginPath": cfg["env"].get("login_path") or "/sign-in",
                    "shotPrefix": str(LAB_DIR / f"run_{run_id}"), "channel": os.environ.get("PW_CHANNEL") or None}
         env = {**os.environ, "LAB_CONFIG": json.dumps(lab_cfg), "NODE_PATH": _node_path()}
         node = shutil.which("node") or "node"
@@ -228,7 +235,7 @@ class NextGenLabService:
                 status = "passed" if result.get("passed") else "failed"
             await self._set(run_id, status=status, log_output=log[-200_000:], result_json=json.dumps(result),
                             finished_at=datetime.now(timezone.utc))
-            if status != "passed":
+            if status != "passed" and kind_of_run != "bugval":   # classic bug-validation runs don't notify the NextGen hub
                 from app.services.nextgen_hub_service import get_nextgen_hub_service
                 run = await self.get_run(run_id)
                 failed = next((s for s in result.get("steps", []) if not s.get("ok")), None)
@@ -273,9 +280,12 @@ class NextGenLabService:
             r.result_json = json.dumps(res)
             await session.commit()
 
-    async def list_runs(self, limit: int = 50) -> list[dict]:
+    async def list_runs(self, limit: int = 50, exclude_kind: Optional[str] = "bugval") -> list[dict]:
         async with get_session_factory()() as session:
-            rows = (await session.execute(select(NextGenLabRunORM).order_by(NextGenLabRunORM.id.desc()).limit(limit))).scalars().all()
+            q = select(NextGenLabRunORM)
+            if exclude_kind:
+                q = q.where(NextGenLabRunORM.kind != exclude_kind)
+            rows = (await session.execute(q.order_by(NextGenLabRunORM.id.desc()).limit(limit))).scalars().all()
         out = []
         for r in rows:
             res = json.loads(r.result_json) if r.result_json else {}

@@ -273,6 +273,26 @@ class NextGenNotificationORM(Base):
     read = Column(Integer, default=0, index=True)
 
 
+class BugValidationCaseORM(Base):
+    """Bug Validation tab: one investigation of a classic-K1 bug (Jira key and/or uploaded logs/screenshots)."""
+    __tablename__ = "bug_validation_cases"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(300), nullable=False)
+    issue_key = Column(String(50), nullable=True, index=True)
+    env_id = Column(String(50), nullable=True)
+    branch = Column(String(200), nullable=True)
+    status = Column(String(20), default="draft", index=True)   # draft|analysing|done|error
+    progress = Column(Text, nullable=True)                     # JSON list of step lines
+    notes = Column(Text, nullable=True)
+    files_json = Column(Text, nullable=True)                   # uploaded logs / screenshots
+    analysis_json = Column(Text, nullable=True)
+    chat_json = Column(Text, nullable=True)
+    runs_json = Column(Text, nullable=True)                    # environment runs + AI judgement
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class NextGenLabRunORM(Base):
     """One embedded Playwright run against the NextGen environment."""
     __tablename__ = "nextgen_lab_runs"

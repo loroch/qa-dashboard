@@ -16,9 +16,14 @@ services:
       # at a local clone; when it is unset the folder starts empty and the hub clones into it with
       # NEXTGEN_GITLAB_TOKEN.
       NEXTGEN_REPO_PATH: /app/nextgen-repo
+      # Bug Validation reads the classic K1 web client + BFF clones from these mounts
+      CLASSIC_WEBCLIENT_PATH: /app/classic/webclient
+      CLASSIC_BFF_PATH: /app/classic/bff
     volumes:
       - ./config:/app/config:ro          # field_mapping.yaml
       - ${NEXTGEN_REPO_HOST_PATH:-./nextgen-repo}:/app/nextgen-repo
+      - ${CLASSIC_WEBCLIENT_HOST_PATH:-./classic-repos/webclient}:/app/classic/webclient
+      - ${CLASSIC_BFF_HOST_PATH:-./classic-repos/bff}:/app/classic/bff
       - qa_data:/app/data                # SQLite database
       - qa_automation_runs:/tmp/qa-dashboard-automation-runs   # automation scripts + screenshots — must survive container recreation
     healthcheck:
