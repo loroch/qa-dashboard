@@ -23,9 +23,9 @@ FEATURE_CATALOG = [
         {"id": "events_load", "title": "Table loads with rows and paging", "check": "Rows [data-testid^=event-row-] appear, total count text 'סך הכל N פריטים', paginator works."},
         {"id": "events_search", "title": "Search by event ID / text", "check": "input.search-input + Enter filters to the matching event; clearing restores the list."},
         {"id": "events_page_size", "title": "Page size", "check": "Page-size dropdown offers 5/10/20/50/100 and changes the row count."},
-        {"id": "events_filters", "title": "Filter bar & filters", "check": "Funnel shows the filter bar (status, classification 3, road, handler, region, start time); each chip opens options; Apply (החל) filters rows; 'עוד' adds filters; reset clears."},
+        {"id": "events_filters", "title": "Filter bar & filters", "check": "Funnel shows the filter bar (4 chips on dev1 plus 'עוד'); each chip opens options; Apply (החל) filters rows; 'עוד' adds filters; reset clears."},
         {"id": "events_status_filter", "title": "Filter by event status", "check": "Status filter lists בתהליך פתיחה / בחריגה / ממתין לטיפול מלנ\"ת / אירוע בטיפול / אירוע במעקב / השלמת פרטים / ממתין לטיפול בקר שירות / אירוע נסגר / סטטוס לא מוכר and filters the table."},
-        {"id": "events_columns", "title": "Column picker", "check": "The columns icon lists 30+ columns; toggling shows/hides a column."},
+        {"id": "events_columns", "title": "Column picker", "check": "The columns icon lists the table columns (26 on dev1, 2026-11-18); toggling one shows/hides that column header, toggling back restores it."},
         {"id": "events_views", "title": "Saved views (תצוגות)", "check": "Views dropdown lists the saved views (אחמ\"ש, תפעול, regions, רמזורים, תנועה); choosing one changes filters/columns."},
         {"id": "events_date", "title": "Date range filter", "check": "Calendar icon opens a date range; applying narrows the table."},
         {"id": "events_archive", "title": "Archive toggle", "check": "Archive icon switches to archived (closed) events and back."},
@@ -117,7 +117,8 @@ EVENTS TABLE (workspace 'events')
 - Filter bar toggle [data-testid=btn-toggle-filter-bar]; chips [data-testid^=filter-toggle-] (e.g. filter-toggle-NotifProcessingStatus),
   popup [data-testid^=filter-popup-] with checkbox labels, apply [data-testid=filter-apply-btn] / bar apply [data-testid=btn-apply-filters],
   more [data-testid=filter-toggle-more] → [data-testid=more-filters-panel]. Hiding the filter bar clears filters.
-- Views: [data-testid=template-selector-dropdown] → .p-dropdown-items li. Column picker: '.icon-holder .pi-filter'.
+- Views: [data-testid=template-selector-dropdown] → .p-dropdown-items li. Choosing a view applies its filters/columns and they STAY for
+  later tests — note the current view first and switch back to it at the end of the test (or hide the filter bar, which clears filters). Column picker: '.icon-holder .pi-filter'.
   Archive: img.archive-icon. View toggles: .view-toggle-btn (normal/compact). Date: .events-date-filter.
 - Row right-click → .p-contextmenu li items: לטפל, עריכה, צור אירוע בן, הוסף אירוע בן, קשר לאירוע אב, פניה חוזרת, אתר על המפה.
 
@@ -129,6 +130,25 @@ EVENT DETAILS (side panel)
 - Footer (.app-p-sidebar-footer): לטפל [data-testid=btn-handle-event], לא לטפל [data-testid=btn-unhandle-event], ערוך, שמור
   [data-testid=btn-save-event], סגור, איפוס. Edit/Save are disabled until the event is handled (לטפל).
 - Close the panel with k1.closePanel() (presses Escape).
+- LOCK DIALOG (verified): after שמור / סגור / Escape on an event YOU hold, a confirm 'שחרר את האירוע מנעילה?' (כן / לא) pops up
+  over everything. The harness answers it automatically with כן (= releases the lock / unhandles) — so after k1.save() the event
+  is usually no longer handled; call k1.edit() again before the next change. Never click through it yourself.
+- WRITE FLOW (verified 2026-11-18): k1.openEvent(id) → k1.edit() → change fields → k1.save() (PUT 200).
+  Comment: k1.panel().locator('[data-testid=event-comment-textarea]').fill(text) after k1.edit(), then k1.save(); the comment
+  shows in the table column 'הערה' and the יומן tab.
+  Reminder: k1.edit() → k1.setReminder() → k1.save(). The reminder form's own שמור only puts the reminder into the event form
+  (verified in code: eventWizardService.setEventReminder); the footer שמור persists it. Date is a calendar popup, the time input
+  ignores fill() and is covered by a clock icon — use the helper. After reopening, k1.readReminder() → 'תזכורת הוגדרה … מתוזמן ל: DD-MM-YYYY HH:MM'.
+  Link to parent: the ⊕ menu item 'קשר לאירוע אב' is DISABLED unless in edit mode. Use k1.edit() → k1.linkParent(parentId) →
+  k1.save(); the parent then shows as a row in the אב ובן tab. The picker (bottom sheet 'חפש אירועים', filter textbox
+  'סנן אירועים לפי קוד אירוע:') hides events that are in progress; a plain row click does not select — click the row radio.
+- Each test must leave the event unhandled: wrap write steps in try/finally { await k1.unhandle(); }.
+- JOURNAL (יומן) ON DEV1 IS ALWAYS EMPTY (verified 2026-11-18 on old and new events; the tab makes no API call). Do NOT verify a
+  comment in יומן — verify it in the events table: k1.search(id) then the row's 'הערה' cell (td.col-Comment / row innerText) contains
+  the text. You may log the journal content but don't assert on it.
+- Do not let one test's edits break the next: never change the status of a shared event to a closed/archived status (it then
+  disappears from the live table and search). Write tests that change status or other key fields should create their OWN event
+  with k1.createEvent; if k1.search(id) returns no rows later, log it and create a fresh event instead of failing.
 
 CREATE EVENT WIZARD
 - k1.openWizard() clicks btn-navbar-create-event and waits for [data-testid=btn-save-event]. Title 'אירוע חדש'.
@@ -230,7 +250,19 @@ HARNESS API (already defined — do NOT import, require or launch a browser):
                                 Use it once at the start of a write suite and reuse the id (keep it in a variable shared by tests).
   k1.admin(path)                open /k1admin<path> (or /settings when path starts with /settings)
   k1.toasts()                   current toast texts
+  k1.panel()                    locator of the visible event-details panel
+  k1.handle() / k1.unhandle()   לטפל / לא לטפל on the open event (unhandle is a no-op when not held; returns true if it released)
+  k1.edit()                     handle + click ערוך (fields editable). Needed before comment, reminder, link-to-parent, field edits.
+  k1.save()                     footer שמור; waits for PUT /api/v1/events/<id>, returns the HTTP status (expect < 400)
+  k1.setReminder(day=15, time='10:30', msg)  in edit mode: pick day of NEXT month + time, press the reminder's own שמור;
+                                returns the reminder section text — expect 'תזכורת הוגדרה'. It is NOT stored yet: call k1.save()
+                                (footer שמור, PUT) afterwards, otherwise reopening shows 'אין תזכורות פעילות'
+  k1.readReminder()             reminder section text of the open event (expands the accordion)
+  k1.linkParent(parentId)       in edit mode: ⊕ → קשר לאירוע אב → filter by id → select radio → קשר לאב. Then k1.save().
+                                The parent must not be a child, not closed and not 'in progress' (held by someone).
+  k1.keepLock = true            answer לא instead of כן to the automatic 'שחרר את האירוע מנעילה?' dialog
   log(...)                      console line in the run log
-Rules: NEVER waitForLoadState('networkidle') (websocket keeps the network busy). Prefer data-testid / ids / Hebrew text from the guide.
+Rules: create a waitForResponse promise only right before the click that triggers it, and always await it (or .catch(() => null)).
+NEVER waitForLoadState('networkidle') (websocket keeps the network busy). Prefer data-testid / ids / Hebrew text from the guide.
 Hebrew text: use page.getByText('...') or :has-text("..."). Keep each test focused; 3-8 steps.
 """.strip()

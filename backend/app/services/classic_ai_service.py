@@ -636,7 +636,7 @@ if the UI really behaves differently from the requirement, keep the assertion an
                 "test_id": {"type": "string"}, "fix": {"type": "string"}},
                 "required": ["test_id", "fix"], "additionalProperties": False}}},
             "required": ["script", "changes"], "additionalProperties": False}
-        data = await _claude(content, schema, max_tokens=12000)
+        data = await _claude(content, schema, max_tokens=20000)
         data["repair_of"] = run_id
         data["test_ids"] = [t["id"] for t in failed]
         return data

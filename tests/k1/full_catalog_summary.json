@@ -1,0 +1,618 @@
+{
+ "started": "2026-11-18 16:05",
+ "areas": {
+  "shell": {
+   "title": "Login & shell",
+   "runs": [
+    13,
+    14
+   ],
+   "tests": {
+    "T1": {
+     "title": "Login form with the QA account lands on /dashboard",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 13
+    },
+    "T2": {
+     "title": "Wrong password shows error and stays on /auth/login",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 13
+    },
+    "T3": {
+     "title": "Dashboard heading, workspace tiles and add button",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 14
+    },
+    "T4": {
+     "title": "Sidebar navigation opens the right pages",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 13
+    },
+    "T5": {
+     "title": "Logout returns to login and protected pages redirect",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 13
+    },
+    "T6": {
+     "title": "Version panel shows K1, C-Insight and Web Client versions",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 13
+    },
+    "T7": {
+     "title": "Language menu and switch (text + direction), reverted",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 13
+    },
+    "T8": {
+     "title": "Theme switcher toggles theme and is reverted",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 13
+    }
+   },
+   "passed": 8,
+   "total": 8
+  },
+  "events_table": {
+   "title": "Events table",
+   "runs": [
+    41,
+    42,
+    43
+   ],
+   "tests": {
+    "T1": {
+     "title": "Events table loads with rows, total and paginator",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 41
+    },
+    "T2": {
+     "title": "Search by event ID and clear",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 41
+    },
+    "T3": {
+     "title": "Page size options",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 42
+    },
+    "T4": {
+     "title": "Filter bar chips, apply, reset",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 43
+    },
+    "T5": {
+     "title": "Status filter lists statuses and filters",
+     "ok": false,
+     "error": "status filter reduced the total",
+     "class": "script_issue",
+     "run": 43
+    },
+    "T6": {
+     "title": "Column picker toggles a header",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 43
+    },
+    "T7": {
+     "title": "Saved views list and switch",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 41
+    },
+    "T8": {
+     "title": "Date range filter",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 42
+    },
+    "T9": {
+     "title": "Archive toggle",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 41
+    },
+    "T10": {
+     "title": "Compact / normal view toggle",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 41
+    },
+    "T11": {
+     "title": "Row right-click menu",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 41
+    },
+    "T12": {
+     "title": "Locate event on map",
+     "ok": false,
+     "error": "locator.click: Timeout 30000ms exceeded.",
+     "class": "test_data",
+     "run": 42
+    }
+   },
+   "passed": 10,
+   "total": 12
+  },
+  "event_details": {
+   "title": "Event details",
+   "runs": [
+    47,
+    48
+   ],
+   "tests": {
+    "T1": {
+     "title": "Open event details panel",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 48
+    },
+    "T2": {
+     "title": "All details tabs load",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 47
+    },
+    "T3": {
+     "title": "Read-only before handling",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 47
+    },
+    "T4": {
+     "title": "Plus menu items",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 47
+    },
+    "T5": {
+     "title": "Handle, edit, save, unhandle",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 47
+    },
+    "T6": {
+     "title": "Add comment",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 47
+    },
+    "T7": {
+     "title": "Set reminder",
+     "ok": false,
+     "error": "locator.click: Timeout 30000ms exceeded.",
+     "class": "product_bug",
+     "run": 47
+    },
+    "T8": {
+     "title": "Duplicate event",
+     "ok": false,
+     "error": "locator.click: Timeout 30000ms exceeded.",
+     "class": "test_data",
+     "run": 47
+    },
+    "T9": {
+     "title": "Parent child link",
+     "ok": false,
+     "error": "locator.click: Timeout 30000ms exceeded.",
+     "class": "test_data",
+     "run": 47
+    }
+   },
+   "passed": 6,
+   "total": 9
+  },
+  "cameras": {
+   "title": "Cameras",
+   "runs": [
+    19,
+    20
+   ],
+   "tests": {
+    "T1": {
+     "title": "Camera list shows cameras with statuses",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 19
+    },
+    "T2": {
+     "title": "Camera search filters the list and restores it",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 19
+    },
+    "T3": {
+     "title": "Grid sizes change the pane count",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 19
+    },
+    "T4": {
+     "title": "Grid configuration dialog opens and closes",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 20
+    },
+    "T5": {
+     "title": "Playing a camera starts video or shows a clear error",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 19
+    },
+    "T6": {
+     "title": "Saved views drawer opens and lists views",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 19
+    },
+    "T7": {
+     "title": "Pane controls are present and remove works",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 19
+    },
+    "T8": {
+     "title": "Favourite star toggles and is reverted",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 20
+    }
+   },
+   "passed": 8,
+   "total": 8
+  },
+  "create_event": {
+   "title": "Create event wizard",
+   "runs": [
+    21,
+    22
+   ],
+   "tests": {
+    "T1": {
+     "title": "Wizard opens with title, tabs and footer buttons",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 21
+    },
+    "T2": {
+     "title": "Wizard fields and dropdown values",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 21
+    },
+    "T3": {
+     "title": "Empty save shows validation toast and creates nothing",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 21
+    },
+    "T4": {
+     "title": "Severity recomputes after classification / traffic disruption",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 21
+    },
+    "T5": {
+     "title": "Customer tab fields and vehicle form",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 21
+    },
+    "T6": {
+     "title": "Wizard map right-click menu",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 22
+    },
+    "T7": {
+     "title": "Dispatch tab empty state",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 21
+    },
+    "T8": {
+     "title": "Create a full event and see it at the top of the table",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 22
+    }
+   },
+   "passed": 8,
+   "total": 8
+  },
+  "map": {
+   "title": "Map",
+   "runs": [
+    23,
+    24
+   ],
+   "tests": {
+    "T1": {
+     "title": "Map loads with canvas and no error",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 23
+    },
+    "T2": {
+     "title": "Layers panel opens and is searchable",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 23
+    },
+    "T3": {
+     "title": "Toggle layer, select all, reset, revert",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 24
+    },
+    "T4": {
+     "title": "Search addresses returns results",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 24
+    },
+    "T5": {
+     "title": "Map tool buttons open panels",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 23
+    },
+    "T6": {
+     "title": "Severity legend and no-location list",
+     "ok": false,
+     "error": "locator.waitFor: Timeout 10000ms exceeded.",
+     "class": "test_data",
+     "run": 24
+    },
+    "T7": {
+     "title": "Map right-click menu",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 24
+    },
+    "T8": {
+     "title": "Zoom controls",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 23
+    }
+   },
+   "passed": 7,
+   "total": 8
+  },
+  "reports": {
+   "title": "Reports",
+   "runs": [
+    25,
+    26,
+    27
+   ],
+   "tests": {
+    "T1": {
+     "title": "Reports modal opens with all expected elements",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 26
+    },
+    "T2": {
+     "title": "Report type dropdown lists all 9 types",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 25
+    },
+    "T3": {
+     "title": "Cancel and Close modal close the dialog and it reopens",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 25
+    },
+    "T4": {
+     "title": "Generate report אזורים gives a download or notification",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 26
+    },
+    "T5": {
+     "title": "Selecting each type keeps the modal functional",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 26
+    },
+    "T6": {
+     "title": "Generate היסטוריית אירועים report with its parameters",
+     "ok": false,
+     "error": "no download or notification observed after running the report",
+     "class": "product_bug",
+     "run": 27
+    }
+   },
+   "passed": 5,
+   "total": 6
+  },
+  "workspaces": {
+   "title": "Workspaces",
+   "runs": [
+    28,
+    29
+   ],
+   "tests": {
+    "T1": {
+     "title": "New workspace wizard opens from the dashboard with all its fields",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 28
+    },
+    "T2": {
+     "title": "Create a QA-AUTO workspace, see it in the sidebar, then delete it",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 29
+    },
+    "T3": {
+     "title": "'צור' is enabled only when a name is present",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 28
+    },
+    "T4": {
+     "title": "Cancel closes the wizard without creating a workspace",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 28
+    },
+    "T5": {
+     "title": "Preset and icon dropdowns list options",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 28
+    }
+   },
+   "passed": 5,
+   "total": 5
+  },
+  "admin": {
+   "title": "Settings / admin (/k1admin)",
+   "runs": [
+    30
+   ],
+   "tests": {
+    "T1": {
+     "title": "Admin entry from sidebar lands on users and shows full menu",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    },
+    "T2": {
+     "title": "Users list shows rows and columns; roles list reachable",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    },
+    "T3": {
+     "title": "System permissions matrix renders per role",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    },
+    "T4": {
+     "title": "Resource permissions page loads",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    },
+    "T5": {
+     "title": "Cameras / VMS admin page loads via menu",
+     "ok": false,
+     "error": "failed API calls: 404 GET /api/v1/dev/vms-presets",
+     "class": "product_bug",
+     "run": 30
+    },
+    "T6": {
+     "title": "Watermark page loads with configuration controls",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    },
+    "T7": {
+     "title": "DataHub configuration loads",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    },
+    "T8": {
+     "title": "/settings shows services and zones",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    },
+    "T9": {
+     "title": "Sweep all admin routes: no error toast or failed request",
+     "ok": true,
+     "error": null,
+     "class": "ok",
+     "run": 30
+    }
+   },
+   "passed": 8,
+   "total": 9
+  }
+ },
+ "finished": "2026-11-18 18:45",
+ "rerun": "2026-11-18 18:32 event_details"
+}
