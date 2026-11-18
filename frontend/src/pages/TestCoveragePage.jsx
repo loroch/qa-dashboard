@@ -575,6 +575,10 @@ function EpicRow({ epic, search, version, onGenerate, collapseSignal = 0 }) {
   const [rowResults, setRowResults] = useState({})
   const [localStatuses, setLocalStatuses] = useState({})
   const bulkRef = useRef(null)
+  // Batch generate state
+  const [selectedStories, setSelectedStories] = useState(new Set())
+  const [batchRunning, setBatchRunning] = useState(false)
+  const [batchProgress, setBatchProgress] = useState({})
 
   useEffect(() => { if (collapseSignal > 0) setExpanded(false) }, [collapseSignal])
 
@@ -638,6 +642,43 @@ function EpicRow({ epic, search, version, onGenerate, collapseSignal = 0 }) {
     setTimeout(() => { setSelectedTests(new Set()); setRowResults({}) }, 2500)
   }
 
+  const uncoveredStories = useMemo(
+    () => visibleStories.filter(s => !s.test_count),
+    [visibleStories]
+  )
+  const allUncoveredSelected = uncoveredStories.length > 0 && uncoveredStories.every(s => selectedStories.has(s.key))
+
+  const toggleStory = (key) =>
+    setSelectedStories(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n })
+
+  const toggleAllUncovered = () =>
+    setSelectedStories(allUncoveredSelected ? new Set() : new Set(uncoveredStories.map(s => s.key)))
+
+  const runBatchGenerate = async () => {
+    const stories = visibleStories.filter(s => selectedStories.has(s.key))
+    if (!stories.length) return
+    setBatchRunning(true)
+    const init = Object.fromEntries(stories.map(s => [s.key, { status: 'pending' }]))
+    setBatchProgress(init)
+    for (const story of stories) {
+      setBatchProgress(p => ({ ...p, [story.key]: { status: 'running' } }))
+      try {
+        const gen = await generateStoryTests({ story_key: story.key, mode: 'full' })
+        const tcs = gen.test_cases || []
+        if (tcs.length) {
+          await createStoryTests({ story_key: story.key, test_cases: tcs, fix_version: version })
+        }
+        setBatchProgress(p => ({ ...p, [story.key]: { status: 'done', count: tcs.length } }))
+      } catch (e) {
+        const msg = e?.response?.data?.detail || e.message || 'Failed'
+        setBatchProgress(p => ({ ...p, [story.key]: { status: 'error', error: msg } }))
+      }
+    }
+    setBatchRunning(false)
+    queryClient.invalidateQueries(['coverage-version'])
+    setTimeout(() => { setSelectedStories(new Set()); setBatchProgress({}) }, 4000)
+  }
+
   return (
     <div className="border border-gray-200 rounded-xl overflow-hidden">
       {/* Epic header */}
@@ -674,6 +715,43 @@ function EpicRow({ epic, search, version, onGenerate, collapseSignal = 0 }) {
       {/* Stories table */}
       {expanded && (
         <>
+          {/* Batch generate bar */}
+          {(selectedStories.size > 0 || batchRunning) && (
+            <div className="flex items-center gap-3 px-4 py-2 bg-purple-700 border-b border-purple-800">
+              {batchRunning ? (
+                <>
+                  <span className="h-3.5 w-3.5 border-2 border-white border-t-transparent rounded-full animate-spin flex-shrink-0" />
+                  <span className="text-xs font-semibold text-white flex-1">
+                    Generating tests…&nbsp;
+                    {Object.values(batchProgress).filter(p => p.status === 'done').length} / {Object.keys(batchProgress).length} done
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(batchProgress).map(([key, p]) => (
+                      <span key={key} className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${p.status === 'done' ? 'bg-green-200 text-green-800' : p.status === 'error' ? 'bg-red-200 text-red-800' : p.status === 'running' ? 'bg-yellow-200 text-yellow-800 animate-pulse' : 'bg-white/20 text-white'}`}>
+                        {key}{p.status === 'done' ? ` ✓${p.count}` : p.status === 'error' ? ' ✗' : p.status === 'running' ? ' …' : ''}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="text-xs font-semibold text-white">
+                    {selectedStories.size} stor{selectedStories.size > 1 ? 'ies' : 'y'} selected
+                  </span>
+                  <button
+                    onClick={runBatchGenerate}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-purple-800 text-xs font-semibold hover:bg-purple-100 transition-colors"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" /> Generate All — Auto Create in Jira
+                  </button>
+                  <button onClick={() => setSelectedStories(new Set())} className="ml-auto text-xs text-purple-200 hover:text-white transition-colors">
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
           {/* Bulk action bar */}
           {selectedTests.size > 0 && (
             <div className="flex items-center gap-3 px-4 py-2 bg-purple-50 border-b border-purple-200">
@@ -716,6 +794,7 @@ function EpicRow({ epic, search, version, onGenerate, collapseSignal = 0 }) {
           <div className="overflow-x-auto">
             <table className="w-full text-sm bg-white table-fixed">
               <colgroup>
+                <col style={{ width: '36px' }} />
                 <col style={{ width: '140px' }} />
                 <col />
                 <col style={{ width: '160px' }} />
@@ -724,6 +803,17 @@ function EpicRow({ epic, search, version, onGenerate, collapseSignal = 0 }) {
               </colgroup>
               <thead className="bg-gray-50 border-b border-gray-100">
                 <tr>
+                  <th className="px-2 py-2">
+                    {uncoveredStories.length > 0 && (
+                      <input
+                        type="checkbox"
+                        checked={allUncoveredSelected}
+                        onChange={toggleAllUncovered}
+                        title="Select all uncovered stories"
+                        className="h-3.5 w-3.5 accent-purple-600 cursor-pointer"
+                      />
+                    )}
+                  </th>
                   {['Story Key', 'Summary', 'Status', 'Test Cases', 'Test Status'].map(h => (
                     <th key={h} className="px-4 py-2 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap">{h}</th>
                   ))}
@@ -735,8 +825,26 @@ function EpicRow({ epic, search, version, onGenerate, collapseSignal = 0 }) {
                   const allTCs = story.test_cases || (story.test_keys || []).map(k => ({ key: k, status: '' }))
                   const showAll = expandedTests.has(story.key)
                   const visibleTCs = showAll ? allTCs : allTCs.slice(0, 4)
+                  const bp = batchProgress[story.key]
+                  const canSelect = !story.test_count && !batchRunning
                   return (
-                    <tr key={story.key} className="hover:bg-gray-50">
+                    <tr key={story.key} className={`hover:bg-gray-50 ${bp?.status === 'running' ? 'bg-purple-50' : bp?.status === 'done' ? 'bg-green-50' : bp?.status === 'error' ? 'bg-red-50' : ''}`}>
+                      <td className="px-2 py-2.5 text-center">
+                        {bp ? (
+                          bp.status === 'running' ? <span className="inline-block h-3.5 w-3.5 border-2 border-purple-500 border-t-transparent rounded-full animate-spin" />
+                          : bp.status === 'done' ? <CheckCircle2 className="h-3.5 w-3.5 text-green-500 inline-block" />
+                          : bp.status === 'error' ? <XCircle className="h-3.5 w-3.5 text-red-400 inline-block" />
+                          : <span className="h-3.5 w-3.5 inline-block" />
+                        ) : canSelect ? (
+                          <input
+                            type="checkbox"
+                            checked={selectedStories.has(story.key)}
+                            onChange={() => toggleStory(story.key)}
+                            title="Select for batch generate"
+                            className="h-3.5 w-3.5 accent-purple-600 cursor-pointer"
+                          />
+                        ) : null}
+                      </td>
                       <td className="px-4 py-2.5">
                         <a href={story.url} target="_blank" rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-brand-600 font-mono text-xs font-medium hover:underline">
@@ -804,6 +912,14 @@ function EpicRow({ epic, search, version, onGenerate, collapseSignal = 0 }) {
                               </button>
                             )}
                           </div>
+                        ) : bp?.status === 'running' ? (
+                          <span className="text-xs text-purple-600 flex items-center gap-1">
+                            <span className="h-3 w-3 border border-purple-400 border-t-transparent rounded-full animate-spin inline-block" /> Generating…
+                          </span>
+                        ) : bp?.status === 'done' ? (
+                          <span className="text-xs text-green-700 font-medium">✓ {bp.count} test{bp.count !== 1 ? 's' : ''} created</span>
+                        ) : bp?.status === 'error' ? (
+                          <span className="text-xs text-red-600" title={bp.error}>✗ Failed</span>
                         ) : (
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <XCircle className="h-4 w-4 text-red-400 flex-shrink-0" />

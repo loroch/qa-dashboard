@@ -39,8 +39,8 @@ function mergeCounts(a, b) {
 
 // Derive Jira base URL from any browse URL: https://host/browse/KEY → https://host
 function jiraBase(url) {
-  if (!url) return 'https://kabatone.atlassian.net'
-  try { return new URL(url).origin } catch { return 'https://kabatone.atlassian.net' }
+  if (!url) return 'https://avite.atlassian.net'
+  try { return new URL(url).origin } catch { return 'https://avite.atlassian.net' }
 }
 
 function jiraFilter(base, jql) {

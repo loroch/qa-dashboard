@@ -45,6 +45,7 @@ from app.jira.client import get_jira_client
 logger = logging.getLogger(__name__)
 
 PROFILE_KEY = "validation_env_profile"
+PROFILES_KEY = "validation_saved_profiles"
 EXPLAIN_CONTENT_TYPE = "validation_explain"
 MASK = "••••••••"
 SECRET_FIELDS = {("web", "password"), ("db", "password"), ("elastic", "password"),
@@ -257,7 +258,7 @@ class EnvValidationService:
                     "password": s.validation_web_password, "nav_labels": "MAP"},
             "db": {"server": s.validation_db_server, "port": s.validation_db_port,
                    "database": s.validation_db_name, "user": s.validation_db_user,
-                   "password": s.validation_db_password},
+                   "domain": "", "password": s.validation_db_password},
             "elastic": {"url": s.validation_es_url, "index": s.validation_es_index,
                         "user": s.validation_es_user, "password": s.validation_es_password,
                         "ssh_host": s.validation_ssh_host, "ssh_user": s.validation_ssh_user,
@@ -311,6 +312,8 @@ class EnvValidationService:
                     if (section, k) in SECRET_FIELDS and v == MASK:
                         continue
                     merged[section][k] = v
+            elif section == "name" and isinstance(values, str) and values:
+                merged["name"] = values
         return merged
 
     async def save_profile(self, incoming: dict) -> dict:
@@ -336,6 +339,74 @@ class EnvValidationService:
                 await session.delete(row)
                 await session.commit()
         return await self.get_profile()
+
+    # ------------------------------------------------------------------
+    # Named profile library
+    # ------------------------------------------------------------------
+
+    async def _get_profiles_raw(self) -> list[dict]:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(AppSettingORM, PROFILES_KEY)
+            if row and row.value:
+                try:
+                    return json.loads(row.value)
+                except ValueError:
+                    pass
+        return []
+
+    async def list_profiles(self) -> list[dict]:
+        profiles = await self._get_profiles_raw()
+        out = json.loads(json.dumps(profiles))
+        for p in out:
+            for section, field in SECRET_FIELDS:
+                if p.get(section, {}).get(field):
+                    p[section][field] = MASK
+        return out
+
+    async def save_named_profile(self, name: str, incoming: Optional[dict]) -> dict:
+        merged = await self._resolve(incoming)
+        for derived in ("jira", "ai"):
+            merged.pop(derived, None)
+        merged.get("figma", {}).pop("token_configured", None)
+        merged["name"] = name
+        profiles = await self._get_profiles_raw()
+        idx = next((i for i, p in enumerate(profiles) if p.get("name") == name), None)
+        if idx is not None:
+            profiles[idx] = merged
+        else:
+            profiles.append(merged)
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(AppSettingORM, PROFILES_KEY)
+            if row:
+                row.value = json.dumps(profiles)
+            else:
+                session.add(AppSettingORM(key=PROFILES_KEY, value=json.dumps(profiles)))
+            await session.commit()
+        out = json.loads(json.dumps(merged))
+        for section, field in SECRET_FIELDS:
+            if out.get(section, {}).get(field):
+                out[section][field] = MASK
+        return out
+
+    async def delete_named_profile(self, name: str) -> None:
+        profiles = [p for p in await self._get_profiles_raw() if p.get("name") != name]
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(AppSettingORM, PROFILES_KEY)
+            if row:
+                row.value = json.dumps(profiles)
+            else:
+                session.add(AppSettingORM(key=PROFILES_KEY, value=json.dumps(profiles)))
+            await session.commit()
+
+    async def load_named_profile(self, name: str) -> dict:
+        profiles = await self._get_profiles_raw()
+        target = next((p for p in profiles if p.get("name") == name), None)
+        if not target:
+            raise ValueError(f"Profile '{name}' not found")
+        return await self.save_profile(target)
 
     # ------------------------------------------------------------------
     # Connection tests
@@ -430,7 +501,10 @@ class EnvValidationService:
     @staticmethod
     def _sql(db: dict, sql: str, max_rows: int = 200) -> dict:
         import pymssql  # imported lazily so the app still starts without the driver
-        conn = pymssql.connect(server=db["server"], port=int(db.get("port") or 1433), user=db["user"],
+        user = db["user"]
+        if db.get("domain"):
+            user = f"{db['domain']}\\{user}"
+        conn = pymssql.connect(server=db["server"], port=int(db.get("port") or 1433), user=user,
                                password=db["password"], database=db["database"],
                                login_timeout=10, timeout=120, charset="UTF-8")
         try:
@@ -509,7 +583,19 @@ class EnvValidationService:
                 subtasks += [self._shape(x, ac_ids) for x in res.get("issues", [])]
         tree += children + subtasks
 
+        # Fetch remote links (Jira "Web links") for the root epic — Figma links often live there
+        remote_link_urls: list[str] = []
+        try:
+            remote_links = await self.jira.get(f"/issue/{key}/remotelink")
+            for rl in remote_links or []:
+                url = (rl.get("object") or {}).get("url") or ""
+                if url:
+                    remote_link_urls.append(url)
+        except Exception:
+            pass
+
         all_text = "\n".join(f"{t['summary']}\n{t['description']}\n{t['acceptance_criteria']}" for t in tree)
+        all_text += "\n" + "\n".join(remote_link_urls)
         figma_urls = get_figma_client().extract_urls(all_text)
         spec_colors: dict[str, list[str]] = {}
         for t in tree:
@@ -523,6 +609,7 @@ class EnvValidationService:
         return {
             "root": root, "children": children, "subtasks": subtasks,
             "figma_urls": figma_urls, "spec_colors": spec_colors,
+            "remote_links": remote_link_urls,
             "linked_tests": list(tests.values()), "linked_bugs": list(bugs.values()),
             "stats": {
                 "children": len(children), "subtasks": len(subtasks),
@@ -681,6 +768,36 @@ Return ONLY JSON with exactly these keys: explanation, how_it_works, key_points,
         data["cached"] = False
         return data
 
+    async def test_advice(self, issue_key: str, issue_summary: str, test: dict, question: str) -> dict:
+        """AI guidance on how to run or fine-tune a specific recommended test."""
+        s = get_settings()
+        if not s.anthropic_api_key:
+            raise ValueError("ANTHROPIC_API_KEY is not set")
+        steps_text = "\n".join(f"  {i+1}. {st}" for i, st in enumerate(test.get("steps") or []))
+        test_text = (
+            f"[{test.get('priority', '')}] {test.get('title', '')}\n"
+            f"Type: {test.get('type', '')} | Automated check: {test.get('check', '')}\n"
+            + (f"Steps:\n{steps_text}\n" if steps_text else "")
+            + f"Expected: {test.get('expected', '')}"
+        )
+        prompt = (
+            f"You are a senior QA engineer on the K1 public-safety platform "
+            f"(Angular web + Node BFF + SQL Server DB, branded Shahar/CityShob).\n"
+            f"Issue: {issue_key} — {issue_summary}\n\n"
+            f"The tester is asking about this specific test case:\n{test_text}\n\n"
+            f"Question: {question}\n\n"
+            f"Answer concisely (3-8 sentences). Be practical: name specific UI elements, "
+            f"API paths, DB columns, or Elasticsearch fields where relevant. "
+            f"If the question is about refinement, rewrite the steps or expected result inline."
+        )
+        client = anthropic.AsyncAnthropic(api_key=s.anthropic_api_key)
+        msg = await client.messages.create(
+            model=AI_MODEL, max_tokens=800,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        answer = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+        return {"answer": answer}
+
     # ------------------------------------------------------------------
     # Runs
     # ------------------------------------------------------------------
@@ -770,7 +887,7 @@ Return ONLY JSON with exactly these keys: explanation, how_it_works, key_points,
                     logger.warning("validation check %s failed on run %s: %s", name, run_id, exc, exc_info=True)
                     results[name] = {"error": str(exc)}
                     results["progress"] = {"current": step_index, "total": total_steps, "step": name}
-                    await self._log(run_id, f"✖ {name} failed: {exc}")
+                    await self._log(run_id, f"✖ {name} failed [{type(exc).__name__}]: {exc}")
                     add(name, "info", f"Check '{name}' could not run", str(exc))
                 results.pop("_existing_findings", None)
                 await self._update(run_id, results=results, findings=findings)
@@ -842,42 +959,59 @@ Return ONLY JSON with exactly these keys: explanation, how_it_works, key_points,
         await self._log(run_id, f"ui: Logging in as {web['user']} / {'•' * min(len(web.get('password') or ''), 8)}")
         if nav:
             await self._log(run_id, f"ui: Menu items to probe: {', '.join(nav)}")
-        # The RESULT_JSON line carries every API call of the probe — far above
-        # asyncio's default 64 KB readline limit.
-        proc = await asyncio.create_subprocess_exec("node", str(script), stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.STDOUT, env=env,
-                                                    limit=256 * 1024 * 1024)
-        lines: list[str] = []
+        # Find node executable — on Windows 'node' may not resolve without .exe
+        import shutil, subprocess as _sp
+        node_exe = shutil.which("node", path=env.get("PATH")) or "node"
 
-        async def pump():
-            while True:
-                raw = await proc.stdout.readline()
-                if not raw:
-                    break
-                line = raw.decode("utf-8", errors="ignore").rstrip()
-                lines.append(line)
-                if line.startswith("[probe]"):
-                    msg = line[8:].strip()
-                    # Enrich key probe events with more readable messages
-                    if msg.startswith("opening "):
-                        await self._log(run_id, f"ui: → Opening {msg[8:]}")
-                    elif msg.startswith("logging in as "):
-                        await self._log(run_id, f"ui: → Logging in as {msg[14:]}")
-                    elif msg.startswith("logged in:"):
-                        await self._log(run_id, f"ui: → Login result: {msg[10:].strip()}")
-                    elif msg.startswith('clicking "'):
-                        label = msg[10:].split('"')[0]
-                        await self._log(run_id, f"ui: → Clicking menu item \"{label}\"")
-                    elif '"' in msg and ('settled' in msg or 'loading' in msg or 'not found' in msg):
-                        await self._log(run_id, f"ui: → {msg}")
-                    else:
-                        await self._log(run_id, f"ui: {msg}")
-        try:
-            await asyncio.wait_for(asyncio.gather(pump(), proc.wait()), timeout=timeout)
-        except asyncio.TimeoutError:
-            proc.kill()
-            raise RuntimeError(f"UI probe timed out after {timeout}s")
-        text = "\n".join(lines)
+        # Run the Node probe in a thread to avoid Windows ProactorEventLoop pipe issues.
+        # probe_lines is populated line-by-line so the outer async code can log progress.
+        probe_lines: list[str] = []
+        probe_done = asyncio.Event()
+        probe_exc: list[Exception] = []
+
+        async def _run_probe():
+            loop = asyncio.get_event_loop()
+            def _blocking():
+                result = _sp.run(
+                    [node_exe, str(script)],
+                    env=env, capture_output=False,
+                    stdout=_sp.PIPE, stderr=_sp.STDOUT,
+                    timeout=timeout,
+                )
+                return result.stdout.decode("utf-8", errors="ignore")
+            try:
+                raw_output = await loop.run_in_executor(None, _blocking)
+                for ln in raw_output.splitlines():
+                    probe_lines.append(ln)
+                    if ln.startswith("[probe]"):
+                        msg = ln[8:].strip()
+                        if msg.startswith("opening "):
+                            await self._log(run_id, f"ui: → Opening {msg[8:]}")
+                        elif msg.startswith("logging in as "):
+                            await self._log(run_id, f"ui: → Logging in as {msg[14:]}")
+                        elif msg.startswith("logged in:"):
+                            await self._log(run_id, f"ui: → Login result: {msg[10:].strip()}")
+                        elif msg.startswith('clicking "'):
+                            label = msg[10:].split('"')[0]
+                            await self._log(run_id, f"ui: → Clicking menu item \"{label}\"")
+                        elif '"' in msg and ('settled' in msg or 'loading' in msg or 'not found' in msg):
+                            await self._log(run_id, f"ui: → {msg}")
+                        else:
+                            await self._log(run_id, f"ui: {msg}")
+            except Exception as e:
+                probe_exc.append(e)
+            finally:
+                probe_done.set()
+
+        asyncio.create_task(_run_probe())
+        await asyncio.wait_for(probe_done.wait(), timeout=timeout + 30)
+        if probe_exc:
+            e = probe_exc[0]
+            if isinstance(e, _sp.TimeoutExpired):
+                raise RuntimeError(f"UI probe timed out after {timeout}s")
+            raise e
+
+        text = "\n".join(probe_lines)
         pos = text.rfind(RESULT_MARKER)
         if pos < 0:
             raise RuntimeError("UI probe produced no result: " + text[-800:])

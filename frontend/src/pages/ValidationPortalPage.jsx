@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
@@ -7,7 +7,7 @@ import { BASE_URL } from '../services/api'
 import {
   Server, Database, Search, Figma as FigmaIcon, Mail, Sparkles, Globe, Eye, EyeOff,
   CheckCircle2, XCircle, Loader2, Play, RotateCcw, Save, Bug, ExternalLink, ChevronDown,
-  ChevronRight, Plus, Trash2, FileText, History, PlugZap, ClipboardCheck, AlertTriangle, X,
+  ChevronRight, Plus, Trash2, FileText, History, PlugZap, ClipboardCheck, AlertTriangle, X, Mic,
 } from 'lucide-react'
 
 // Runs and connection tests can take a while (Playwright probe, AI review)
@@ -49,7 +49,7 @@ const DEFAULT_OPTIONS = {
 
 const ENV_SECTIONS = [
   { id: 'web', title: 'Web client', icon: Globe, test: 'web', fields: [['url', 'URL'], ['user', 'User'], ['password', 'Password', 'secret'], ['nav_labels', 'Default menu items to probe (comma separated)']] },
-  { id: 'db', title: 'Database (SQL Server)', icon: Database, test: 'db', fields: [['server', 'Server'], ['port', 'Port'], ['database', 'Database'], ['user', 'User'], ['password', 'Password', 'secret']] },
+  { id: 'db', title: 'Database (SQL Server)', icon: Database, test: 'db', fields: [['server', 'Server'], ['port', 'Port'], ['database', 'Database'], ['user', 'User'], ['domain', 'Domain (optional, Windows auth)'], ['password', 'Password', 'secret']] },
   { id: 'elastic', title: 'Elasticsearch', icon: Search, test: 'elastic', extraTest: ['ssh', 'Test SSH port'], fields: [['url', 'URL'], ['index', 'Index pattern'], ['user', 'User (optional)'], ['password', 'Password (optional)', 'secret'], ['ssh_host', 'SSH host'], ['ssh_user', 'SSH user'], ['ssh_password', 'SSH password', 'secret']] },
   { id: 'figma', title: 'Figma', icon: FigmaIcon, test: 'figma', fields: [['email', 'Account email']], note: (p) => `API token (.env FIGMA_API_TOKEN): ${p.figma?.token_configured ? 'configured' : 'missing'}` },
   { id: 'smtp', title: 'Email (SMTP)', icon: Mail, test: 'smtp', fields: [['host', 'Host'], ['port', 'Port'], ['user', 'User'], ['password', 'Password', 'secret'], ['from', 'From']] },
@@ -96,7 +96,15 @@ const inputCls = 'w-full rounded-md border border-gray-300 dark:border-slate-600
 function EnvironmentPanel({ profile, setProfile, onSaved }) {
   const [tests, setTests] = useState({})
   const [revealed, setRevealed] = useState(false)
+  const [saveAsName, setSaveAsName] = useState('')
+  const [showSaveAs, setShowSaveAs] = useState(false)
   const qc = useQueryClient()
+
+  const savedProfiles = useQuery({
+    queryKey: ['validation-profiles'],
+    queryFn: () => api.get('/validation/profiles').then(r => r.data),
+    staleTime: 30000,
+  })
 
   const runTest = async (target) => {
     setTests(t => ({ ...t, [target]: { loading: true } }))
@@ -117,6 +125,19 @@ function EnvironmentPanel({ profile, setProfile, onSaved }) {
     mutationFn: () => api.post('/validation/profile/reset').then(r => r.data),
     onSuccess: (p) => { setProfile(p); setRevealed(false) },
   })
+  const saveAs = useMutation({
+    mutationFn: (name) => api.post('/validation/profiles', { name, profile }).then(r => r.data),
+    onSuccess: () => { setShowSaveAs(false); setSaveAsName(''); qc.invalidateQueries({ queryKey: ['validation-profiles'] }) },
+  })
+  const loadNamed = useMutation({
+    mutationFn: (name) => api.post(`/validation/profiles/${encodeURIComponent(name)}/load`).then(r => r.data),
+    onSuccess: (p) => { setProfile(p); setRevealed(false); setTests({}); qc.invalidateQueries({ queryKey: ['validation-profile'] }) },
+  })
+  const deleteNamed = useMutation({
+    mutationFn: (name) => api.delete(`/validation/profiles/${encodeURIComponent(name)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['validation-profiles'] }),
+  })
+
   const toggleReveal = async () => {
     if (revealed) { setRevealed(false); return }
     const full = await api.get('/validation/profile?reveal=true').then(r => r.data)
@@ -149,6 +170,69 @@ function EnvironmentPanel({ profile, setProfile, onSaved }) {
         </div>
       }
     >
+      {/* Saved profile switcher */}
+      <div className="mb-4 p-3 rounded-lg bg-gray-50 dark:bg-slate-800/50 border border-gray-200 dark:border-slate-700">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs text-gray-500 font-medium shrink-0">Saved profiles:</span>
+          {savedProfiles.data?.length === 0 && (
+            <span className="text-xs text-gray-400 italic">None saved yet</span>
+          )}
+          {savedProfiles.data?.map(p => (
+            <div key={p.name} className="flex items-center gap-0.5">
+              <button
+                className={`text-xs px-2.5 py-1 rounded-l border transition-colors ${
+                  p.name === profile.name
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white dark:bg-slate-700 border-gray-300 dark:border-slate-600 text-gray-700 dark:text-gray-200 hover:bg-blue-50 dark:hover:bg-slate-600'
+                } ${loadNamed.isPending && loadNamed.variables === p.name ? 'opacity-60' : ''}`}
+                onClick={() => loadNamed.mutate(p.name)}
+                disabled={loadNamed.isPending}
+                title={`Load profile "${p.name}"`}
+              >
+                {loadNamed.isPending && loadNamed.variables === p.name
+                  ? <Loader2 className="h-3 w-3 animate-spin inline" />
+                  : p.name}
+              </button>
+              <button
+                className="text-xs px-1.5 py-1 rounded-r border border-l-0 border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
+                onClick={() => { if (confirm(`Delete profile "${p.name}"?`)) deleteNamed.mutate(p.name) }}
+                title={`Delete profile "${p.name}"`}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+          {showSaveAs ? (
+            <div className="flex items-center gap-1 ml-auto">
+              <input
+                className="text-xs rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1 w-40"
+                placeholder="Profile name…"
+                value={saveAsName}
+                onChange={e => setSaveAsName(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter' && saveAsName.trim()) saveAs.mutate(saveAsName.trim()); if (e.key === 'Escape') setShowSaveAs(false) }}
+                autoFocus
+              />
+              <button
+                className="btn-primary text-xs flex items-center gap-1"
+                onClick={() => saveAsName.trim() && saveAs.mutate(saveAsName.trim())}
+                disabled={!saveAsName.trim() || saveAs.isPending}
+              >
+                {saveAs.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}Save
+              </button>
+              <button className="btn-secondary text-xs" onClick={() => setShowSaveAs(false)}>Cancel</button>
+            </div>
+          ) : (
+            <button
+              className="ml-auto text-xs flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
+              onClick={() => { setSaveAsName(profile.name || ''); setShowSaveAs(true) }}
+            >
+              <Plus className="h-3 w-3" />Save as…
+            </button>
+          )}
+        </div>
+        {saveAs.isError && <p className="text-xs text-red-500 mt-1">{apiErr(saveAs.error)}</p>}
+      </div>
+
       <div className="mb-3 flex items-center gap-2">
         <label className="text-xs text-gray-500 w-28">Profile name</label>
         <input className={inputCls + ' max-w-xs'} value={profile.name || ''} onChange={e => setProfile(p => ({ ...p, name: e.target.value }))} />
@@ -271,9 +355,63 @@ function IssueCard({ issue }) {
 const CHECK_LABEL = Object.fromEntries(CHECKS.map(c => [c.id, c.label]))
 const PRIORITY_STYLE = { P1: 'bg-red-600 text-white', P2: 'bg-orange-400 text-white', P3: 'bg-slate-400 text-white' }
 
-function ExplainPanel({ data, onApply, onRegenerate, regenerating, applied }) {
+function ExplainPanel({ data, onApply, onRegenerate, regenerating, applied, onRunTest }) {
   const [openTest, setOpenTest] = useState(null)
+  const [aiOpen, setAiOpen] = useState(null)
+  const [aiPrompt, setAiPrompt] = useState({})
+  const [aiResp, setAiResp] = useState({})
+  const [aiLoading, setAiLoading] = useState({})
+  const [micIdx, setMicIdx] = useState(null)
+  const micRef = useRef(null)
   const s = data.suggested_settings || {}
+
+  const askAI = async (i, t) => {
+    const q = (aiPrompt[i] || '').trim()
+    if (!q) return
+    setAiLoading(l => ({ ...l, [i]: true }))
+    try {
+      const r = await api.post('/validation/test-advice', {
+        issue_key: data.issue_key,
+        issue_summary: data.issue_summary || '',
+        test: { title: t.title, priority: t.priority, type: t.type, steps: t.steps, expected: t.expected },
+        question: q,
+      }).then(r => r.data)
+      setAiResp(a => ({ ...a, [i]: r.answer }))
+    } catch (e) {
+      setAiResp(a => ({ ...a, [i]: `Error: ${e?.response?.data?.detail || e.message}` }))
+    } finally {
+      setAiLoading(l => ({ ...l, [i]: false }))
+    }
+  }
+
+  const startMic = (i) => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SR) {
+      setAiPrompt(p => ({ ...p, [i]: (p[i] || '') + '[Speech recognition not supported in this browser]' }))
+      setAiOpen(i)
+      return
+    }
+    if (micIdx === i) {
+      micRef.current?.stop()
+      setMicIdx(null)
+      return
+    }
+    if (micRef.current) micRef.current.stop()
+    const rec = new SR()
+    rec.continuous = false
+    rec.interimResults = false
+    rec.lang = 'en-US'
+    rec.onresult = (e) => {
+      const transcript = Array.from(e.results).map(r => r[0].transcript).join(' ')
+      setAiPrompt(p => ({ ...p, [i]: (p[i] ? p[i] + ' ' : '') + transcript }))
+    }
+    rec.onend = () => setMicIdx(null)
+    rec.onerror = () => setMicIdx(null)
+    rec.start()
+    micRef.current = rec
+    setMicIdx(i)
+    setAiOpen(i)
+  }
   const asText = () => [
     `${data.issue_key} — ${data.issue_summary}`, '', data.explanation, '',
     'How it works:', ...(data.how_it_works || []).map(x => `• ${x}`), '',
@@ -324,12 +462,72 @@ function ExplainPanel({ data, onApply, onRegenerate, regenerating, applied }) {
                 <span className={`text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap ${t.check === 'manual' ? 'bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300' : 'bg-brand-100 dark:bg-slate-600 text-brand-700 dark:text-brand-100'}`}>
                   {t.check === 'manual' ? 'Manual' : `Auto: ${CHECK_LABEL[t.check] || t.check}`}
                 </span>
+                <div className="flex items-center gap-0.5 ml-1" onClick={e => e.stopPropagation()}>
+                  <button
+                    disabled={t.check === 'manual' || !onRunTest}
+                    onClick={() => onRunTest(t.check)}
+                    title={t.check === 'manual' ? 'Manual — cannot auto-run' : `Run ${CHECK_LABEL[t.check] || t.check} check`}
+                    className="p-1 rounded hover:bg-green-100 dark:hover:bg-green-900/40 text-green-600 dark:text-green-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Play className="h-3 w-3" />
+                  </button>
+                  <button
+                    onClick={() => setAiOpen(aiOpen === i ? null : i)}
+                    title="Ask AI how to test this"
+                    className={`p-1 rounded transition-colors ${aiOpen === i ? 'bg-brand-100 dark:bg-brand-900/40 text-brand-600 dark:text-brand-300' : 'hover:bg-brand-50 dark:hover:bg-brand-900/20 text-gray-400 hover:text-brand-600 dark:hover:text-brand-300'}`}
+                  >
+                    <Sparkles className="h-3 w-3" />
+                  </button>
+                  <button
+                    onClick={() => startMic(i)}
+                    title={micIdx === i ? 'Stop recording' : 'Voice input'}
+                    className={`p-1 rounded transition-colors ${micIdx === i ? 'bg-red-100 dark:bg-red-900/40 text-red-600 animate-pulse' : 'hover:bg-gray-100 dark:hover:bg-slate-700 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'}`}
+                  >
+                    <Mic className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
               {openTest === i && (
                 <div className="px-8 pb-2 text-xs space-y-1">
                   <ol className="list-decimal pl-4">{(t.steps || []).map((st, j) => <li key={j}>{st}</li>)}</ol>
                   <p><span className="text-gray-500">Expected:</span> {t.expected}</p>
                   {t.why && <p className="text-gray-500">{t.why}</p>}
+                </div>
+              )}
+              {aiOpen === i && (
+                <div className="px-4 pb-3 pt-2 border-t border-gray-100 dark:border-slate-700 bg-gray-50/60 dark:bg-slate-800/60 space-y-2">
+                  <div className="flex gap-2 items-start">
+                    <textarea
+                      autoFocus
+                      rows={2}
+                      className="flex-1 text-xs border border-gray-200 dark:border-slate-600 rounded-lg px-2.5 py-1.5 resize-y min-h-[52px] focus:outline-none focus:ring-2 focus:ring-brand-400 bg-white dark:bg-slate-700 dark:text-white placeholder-gray-400"
+                      placeholder="Ask anything… e.g. 'How exactly should I verify the timer resets?' or 'Refine this for a read-only user'"
+                      value={aiPrompt[i] || ''}
+                      onChange={e => setAiPrompt(p => ({ ...p, [i]: e.target.value }))}
+                      onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) askAI(i, t) }}
+                    />
+                    <div className="flex flex-col gap-1 flex-shrink-0">
+                      <button
+                        className="btn-primary text-xs flex items-center gap-1 px-2.5 py-1.5"
+                        onClick={() => askAI(i, t)}
+                        disabled={aiLoading[i] || !(aiPrompt[i] || '').trim()}
+                      >
+                        {aiLoading[i] ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}Ask
+                      </button>
+                      <button
+                        className={`text-xs flex items-center gap-1 px-2.5 py-1.5 rounded-lg border transition-colors ${micIdx === i ? 'bg-red-100 dark:bg-red-900/40 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300' : 'btn-secondary'}`}
+                        onClick={() => startMic(i)}
+                        title={micIdx === i ? 'Stop' : 'Voice input'}
+                      >
+                        <Mic className="h-3 w-3" />{micIdx === i ? 'Stop' : 'Mic'}
+                      </button>
+                    </div>
+                  </div>
+                  {aiResp[i] && (
+                    <div className="text-xs bg-white dark:bg-slate-700 border border-brand-200 dark:border-brand-800 rounded-lg p-2.5 leading-relaxed whitespace-pre-wrap text-gray-700 dark:text-gray-200">
+                      {aiResp[i]}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1201,6 +1399,28 @@ export default function ValidationPortalPage() {
 
   const selectedChecks = useMemo(() => Object.values(options.checks).filter(Boolean).length, [options.checks])
 
+  const runSingleCheck = useCallback(async (checkId) => {
+    if (!issue.data) return
+    try {
+      const singleOpts = {
+        ...options,
+        checks: Object.fromEntries(CHECKS.map(c => [c.id, c.id === checkId])),
+        elastic: { ...options.elastic, keywords: String(options.elastic.keywords || '').split(',').map(s => s.trim()).filter(Boolean) },
+        figma: { urls: String(options.figma.urls || '').split(/[\s,]+/).filter(Boolean) },
+      }
+      const r = await api.post('/validation/runs', {
+        issue_key: issue.data.root.key,
+        profile,
+        options: singleOpts,
+      }).then(r => r.data)
+      setRunId(r.id)
+      qc.invalidateQueries({ queryKey: ['validation-runs'] })
+      if (wizardStep < 4) setWizardStep(4)
+    } catch (e) {
+      console.error('Quick run failed:', e)
+    }
+  }, [issue.data, options, profile, wizardStep, qc])
+
   return (
     <div className="flex-1 flex flex-col min-w-0">
       <Header title="Validation Portal" />
@@ -1240,7 +1460,8 @@ export default function ValidationPortalPage() {
           {explain.data && (
             <ExplainPanel data={explain.data} applied={applied} onApply={applySuggestions}
               regenerating={explain.isPending && explain.variables?.refresh}
-              onRegenerate={() => explain.mutate({ key: explain.data.issue_key, refresh: true })} />
+              onRegenerate={() => explain.mutate({ key: explain.data.issue_key, refresh: true })}
+              onRunTest={runSingleCheck} />
           )}
         </WizardCard>
 

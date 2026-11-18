@@ -8,6 +8,7 @@ POST /api/validation/test/{target}           { profile? } → connection test (w
 POST /api/validation/sql                     { sql, profile? } → read-only query preview
 GET  /api/validation/issue/{key}             issue tree, AC, linked tests/bugs, Figma links, spec colors
 POST /api/validation/issue/{key}/explain     plain-language explanation + recommended tests (?refresh=true)
+POST /api/validation/test-advice             { issue_key, test, question } → AI guidance on how to run/refine a test
 POST /api/validation/runs                    { issue_key, options, profile? } → starts a run in the background
 GET  /api/validation/runs                    recent runs
 GET  /api/validation/runs/{id}               run status, live log, results, findings
@@ -43,6 +44,11 @@ class ProfileBody(BaseModel):
     profile: dict | None = None
 
 
+class SaveNamedProfileRequest(BaseModel):
+    name: str
+    profile: dict | None = None
+
+
 class SqlRequest(BaseModel):
     sql: str
     profile: dict | None = None
@@ -52,6 +58,13 @@ class RunRequest(BaseModel):
     issue_key: str
     options: dict = {}
     profile: dict | None = None
+
+
+class TestAdviceRequest(BaseModel):
+    issue_key: str
+    issue_summary: str = ""
+    test: dict
+    question: str
 
 
 class BugRequest(BaseModel):
@@ -83,6 +96,30 @@ async def save_profile(profile: dict):
 @router.post("/profile/reset")
 async def reset_profile():
     return await get_env_validation_service().reset_profile()
+
+
+@router.get("/profiles")
+async def list_profiles():
+    return await get_env_validation_service().list_profiles()
+
+
+@router.post("/profiles")
+async def save_named_profile(req: SaveNamedProfileRequest):
+    return await get_env_validation_service().save_named_profile(req.name, req.profile)
+
+
+@router.delete("/profiles/{name:path}")
+async def delete_named_profile(name: str):
+    await get_env_validation_service().delete_named_profile(name)
+    return {"ok": True}
+
+
+@router.post("/profiles/{name:path}/load")
+async def load_named_profile(name: str):
+    try:
+        return await get_env_validation_service().load_named_profile(name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.post("/test/{target}")
@@ -119,6 +156,20 @@ async def explain_issue(key: str, refresh: bool = False):
     except Exception as exc:
         logger.error("explain_issue %s failed: %s", key, exc, exc_info=True)
         raise HTTPException(status_code=502, detail=f"Could not explain {key}: {exc}")
+
+
+@router.post("/test-advice")
+async def test_advice(req: TestAdviceRequest):
+    """AI guidance on how to run / fine-tune a specific recommended test."""
+    try:
+        return await get_env_validation_service().test_advice(
+            req.issue_key, req.issue_summary, req.test, req.question
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error("test_advice %s failed: %s", req.issue_key, exc, exc_info=True)
+        raise HTTPException(status_code=502, detail=f"AI advice failed: {exc}")
 
 
 @router.post("/runs")

@@ -15,7 +15,10 @@ for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss
 set REPORT=%REPORTS%\sensor_health_%TS%.html
 
 set PYTHONIOENCODING=utf-8
-python "%~dp0sensor_health_validator.py" --html "%REPORT%"
+set PY=python
+if exist "%~dp0.venv\Scripts\python.exe" set PY="%~dp0.venv\Scripts\python.exe"
+if not exist "%~dp0.venv\Scripts\python.exe" if exist "C:\Python313\python.exe" set PY="C:\Python313\python.exe"
+%PY% "%~dp0sensor_health_validator.py" --html "%REPORT%"
 
 if exist "%REPORT%" start "" "%REPORT%"
 echo.
