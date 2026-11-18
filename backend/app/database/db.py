@@ -310,6 +310,50 @@ class NextGenLabRunORM(Base):
     finished_at = Column(DateTime, nullable=True)
 
 
+class ClassicEnvSnapshotORM(Base):
+    """Classic K1 environment snapshot (one row per check)."""
+    __tablename__ = "classic_env_snapshots"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    checked_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    env_url = Column(Text, nullable=True)
+    healthy = Column(Integer, default=0)
+    login_ok = Column(Integer, nullable=True)
+    details = Column(Text, nullable=True)   # JSON
+
+
+class ClassicNotificationORM(Base):
+    """Notification raised by the Classic K1 QA Hub background jobs."""
+    __tablename__ = "classic_notifications"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    level = Column(String(20), nullable=False)      # info|warning|critical
+    category = Column(String(50), nullable=False)   # env|jira|repo|slack|lab
+    title = Column(Text, nullable=False)
+    detail = Column(Text, nullable=True)
+    link = Column(Text, nullable=True)
+    read = Column(Integer, default=0, index=True)
+
+
+class ClassicLabRunORM(Base):
+    """One embedded Playwright run against the Classic K1 environment."""
+    __tablename__ = "classic_lab_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(200), nullable=False)
+    issue_key = Column(String(50), nullable=True, index=True)
+    kind = Column(String(20), default="script")   # script | smoke | ai
+    env_url = Column(Text, nullable=True)
+    script = Column(Text, nullable=False)
+    status = Column(String(20), default="pending", index=True)  # pending|running|passed|failed|error
+    log_output = Column(Text, nullable=True)
+    result_json = Column(Text, nullable=True)
+    plan_json = Column(Text, nullable=True)       # Test Studio: the AI test plan this run executes
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    finished_at = Column(DateTime, nullable=True)
+
+
 # Engine and session factory
 _engine = None
 _session_factory = None
@@ -362,6 +406,7 @@ _NEW_COLUMNS = [
     ("automation_run_results", "element_box", "TEXT"),
     ("sprint_qa_activities", "epic_key", "TEXT"),
     ("sprint_qa_activities", "epic_summary", "TEXT"),
+    ("classic_lab_runs", "plan_json", "TEXT"),
 ]
 
 

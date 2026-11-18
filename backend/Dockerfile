@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # (Phase 2) drafts a Playwright script per Jira Test issue and executes it as a
 # subprocess from this image. Baked in at build time so a run never needs a
 # runtime download of the browser binary.
-RUN apt-get update && apt-get install -y --no-install-recommends curl gnupg git \
+RUN apt-get update && apt-get install -y --no-install-recommends curl gnupg git ffmpeg \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*

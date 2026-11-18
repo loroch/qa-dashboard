@@ -31,6 +31,8 @@ import ValidationPortalPage from './pages/ValidationPortalPage'
 import BIPage from './pages/BIPage'
 import NextGenHubPage from './pages/NextGenHubPage'
 import BugValidationPage from './pages/BugValidationPage'
+import HandoverPage from './pages/HandoverPage'
+import ClassicQAHubPage from './pages/ClassicQAHubPage'
 
 // Routes accessible by the QA role
 const QA_ALLOWED_PATHS = new Set(['/kone', '/coverage', '/bugs-by-version', '/qa-status'])
@@ -79,6 +81,8 @@ export default function App() {
             <Route path="/bi"                element={isAdmin ? <BIPage />            : <Navigate to={QA_HOME} replace />} />
             <Route path="/nextgen"           element={isAdmin ? <NextGenHubPage />    : <Navigate to={QA_HOME} replace />} />
             <Route path="/bug-validation"    element={isAdmin ? <BugValidationPage /> : <Navigate to={QA_HOME} replace />} />
+            <Route path="/handover"          element={isAdmin ? <HandoverPage />      : <Navigate to={QA_HOME} replace />} />
+            <Route path="/classic"           element={isAdmin ? <ClassicQAHubPage />  : <Navigate to={QA_HOME} replace />} />
             <Route path="/anomaly"           element={isAdmin ? <AnomalyPage />       : <Navigate to={QA_HOME} replace />} />
             <Route path="/test-plans"        element={isAdmin ? <TestPlansPage />     : <Navigate to={QA_HOME} replace />} />
             <Route path="/release-notes"     element={isAdmin ? <ReleaseNotesPage />  : <Navigate to={QA_HOME} replace />} />
