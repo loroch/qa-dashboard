@@ -140,6 +140,20 @@ CREATE EVENT WIZARD
   [data-testid=short-description-input]; long description [data-testid=description-textarea]; comment [data-testid=event-comment-textarea];
   reminder #reminderDate #reminderTime; location #flname #roadnum #lng #lat, [formcontrolname=FLNotificationStartKM|FLNotificationEndKM|Address],
   #sitetype, #equipment, #GeoName, region [data-testid=region-picker], #area, directions [data-testid=event-directions-picker] (2 dropdowns).
+- CLASSIFICATION PICKER (verified): an inline searchable accordion, not a dropdown. Fill
+  '[data-testid=event-type-picker] input.search-input' (e.g. 'תאונה קלה'), then click the leaf
+  '[data-testid=event-type-picker] .selectable-item' with the wanted text (e.g. 'תאונה קלה / בינונית'). Level-1 groups include
+  מסעה, שוליים, שירות לקוחות, תאורה, גשר ומנהרות, אירוע תנועתי, מלנ"ת, רמזורים, אירוע חירום, חסימות תנועה, ... Helper: k1.pickType(search, leaf).
+- Short description: page.getByRole('textbox', { name: 'תיאור קצר' }). The long description is NOT a plain textbox (fill times out) —
+  it is optional, skip it unless the test is about it.
+- Location: type longitude/latitude into #lng and #lat (required, they start at 0 and are marked red). Region (מרחב) and area fill
+  themselves from the coordinates. The wizard map's right-click menu ('Pin' header, צור אירוע, מידע) does NOT set the location.
+- Minimum to save: status, classification, traffic disruption, short description, #lng/#lat, direction ע/י (second
+  [data-testid=event-directions-picker]). Saving posts POST /api/v1/events and closes the wizard.
+  USE THE HELPER: const id = await k1.createEvent({ short: 'QA-AUTO …' })  (needs writes) — returns the new event id.
+- The events-table free-text search did NOT find a new event by its short description (observed 2026-11-18); find new events by id
+  (k1.search(id)) or by scanning the newest rows, not by searching the description.
+- Another automation (user qa1_all_dev1, '[QA-BOT]' events) also creates events on dev1 — never touch events you did not create.
 - Customer tab: מר/גברת, name, service body, [data-testid=customer-phone-input], call-back. Vehicle form [data-testid^=involved-vehicle-form-].
 - Empty save → toast 'אנא בחר סטטוס אירוע'. Wizard map right-click → Pin / צור אירוע / מידע.
 - IMPORTANT: pressing Escape CLOSES THE WHOLE WIZARD/PANEL. To close a dropdown inside the wizard use k1.closeOverlay()
@@ -164,6 +178,11 @@ CAMERAS (workspace 'cameras')
 - List 'כל המצלמות (N)', search #cameras_filterquery, items [data-testid^=camera-item-], statuses תקינה / מחוברת — לא מקליטה / לא מחוברת.
 - Grid bar [data-testid^=btn-grid-bar-] (layout-<n>, grid-config, saved-views, open-in-window); panes [data-testid^=btn-camera-pane-].
   Video often does not connect on dev ('מתחבר מחדש... ניסיון X מתוך 5').
+
+NEW WORKSPACE: dashboard button 'הוסף סביבת עבודה חדשה' (getByRole('button', { name: /הוסף סביבת עבודה חדשה/ }).first()) opens a side
+panel heading 'צור סביבת עבודה חדשה' with combobox 'בחר הגדרה מראש' (preset), textbox getByRole('textbox', { name: 'שם סביבת העבודה' }),
+icon combobox, colour textbox 'Select a color', buttons 'בטל' and 'צור' (disabled until a name is typed). New workspaces appear in the
+sidebar as [data-testid="sidebar-workspace-<name lower-case>"]; delete through the dashboard tile's Config button.
 
 REPORTS: [data-testid=navbar-reports-link] → dialog heading 'הפקת דוח'. The type picker is a NATIVE <select>:
 page.getByRole('combobox', { name: 'Select report type' }) — read options with locator.locator('option').allInnerTexts(), choose with
@@ -204,6 +223,11 @@ HARNESS API (already defined — do NOT import, require or launch a browser):
   k1.dropdownOptions(locator)   click a p-dropdown (locator or selector), return its option texts, close it
   k1.rowMenu(id?)               right-click a row; returns the context-menu item texts (menu stays open; Escape closes it)
   k1.texts(selector)            visible innerTexts of all matches
+  k1.pickType(search, leaf)     choose a classification in the open wizard/editor
+  k1.choose(dropdown, option)   open a p-dropdown (locator or selector) and click the option with that text
+  k1.createEvent({short, typeSearch, typeLeaf, status, traffic, lng, lat, direction})
+                                create an event through the wizard (writes must be allowed); returns the new event id.
+                                Use it once at the start of a write suite and reuse the id (keep it in a variable shared by tests).
   k1.admin(path)                open /k1admin<path> (or /settings when path starts with /settings)
   k1.toasts()                   current toast texts
   log(...)                      console line in the run log

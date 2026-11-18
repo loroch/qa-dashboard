@@ -182,6 +182,41 @@ const READ_POST = [/\/auth\//, /\/users\/login/, /connect-ws/, /by-filters/, /\/
       await row.click({ button: 'right' }); await page.waitForTimeout(1000);
       return k1.texts('.p-contextmenu li');
     },
+    async pickType(search = 'תאונה קלה', leaf = 'תאונה קלה / בינונית') {
+      const picker = page.locator('[data-testid=event-type-picker]').filter({ visible: true }).first();
+      await picker.locator('input.search-input').fill(search); await page.waitForTimeout(2000);
+      await picker.locator('.selectable-item').filter({ hasText: leaf }).first().click(); await page.waitForTimeout(1500);
+    },
+    async choose(dropdown, option) {
+      const d = typeof dropdown === 'string' ? page.locator(dropdown).filter({ visible: true }).first() : dropdown;
+      await d.click(); await page.waitForTimeout(800);
+      await page.locator('.p-dropdown-items li').filter({ hasText: option }).first().click(); await page.waitForTimeout(800);
+    },
+    // Create an event through the wizard and return its id. Needs CFG.allowWrites.
+    async createEvent(o = {}) {
+      const short = o.short || ('QA-AUTO ' + new Date().toISOString().slice(5, 16).replace('T', ' '));
+      if (!CFG.allowWrites) throw new Error('createEvent needs writes — enable "Allow writes" for this run');
+      await k1.openWizard();
+      await k1.choose(page.locator('p-dropdown').filter({ hasText: 'סטטוס אירוע' }).first(), o.status || 'בתהליך פתיחה');
+      await k1.pickType(o.typeSearch || 'תאונה קלה', o.typeLeaf || 'תאונה קלה / בינונית');
+      await page.getByText(o.traffic || 'ללא חסימה', { exact: true }).first().click(); await page.waitForTimeout(500);
+      await page.getByRole('textbox', { name: 'תיאור קצר' }).first().fill(short);
+      for (const [sel, v] of [['#lng', String(o.lng || '34.857778')], ['#lat', String(o.lat || '32.021930')]]) {
+        const f = page.locator(sel).first(); await f.click(); await f.fill(''); await f.type(v, { delay: 20 }); await f.press('Tab'); await page.waitForTimeout(1200);
+      }
+      await k1.choose(page.locator('[data-testid=event-directions-picker]').nth(1), o.direction || 'שני הכיוונים');
+      const resp = page.waitForResponse(r => r.request().method() === 'POST' && /\/api\/v1\/events(\?|$)/.test(r.url()), { timeout: 30000 });
+      await page.locator('[data-testid=btn-save-event]').first().click();
+      const r = await resp; if (r.status() >= 400) throw new Error('create failed: HTTP ' + r.status());
+      let id = null; try { const j = await r.json(); id = j.Id || j.id || j.EventId || (j.data && (j.data.Id || j.data.id)) || null; } catch (_) {}
+      await page.locator('[data-testid=btn-save-event]').filter({ visible: true }).first().waitFor({ state: 'hidden', timeout: 20000 }).catch(() => {});
+      if (!id) {   // fall back: newest row created by this user with our short description
+        await k1.eventsTable();
+        id = await page.$$eval('[data-testid^="event-row-"]', (es, s) => { const e = es.find(x => x.innerText.includes(s)); return e ? e.getAttribute('data-testid').replace('event-row-', '') : null; }, short);
+      }
+      log('created event', id, short);
+      return id;
+    },
     async admin(path = '') { await open(String(path).startsWith('/settings') ? path : '/k1admin' + path); await page.waitForTimeout(2500); },
     async toasts() { return k1.texts('.p-toast-message'); },
   };
