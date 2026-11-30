@@ -256,7 +256,9 @@ class NextGenHubService:
         stored = await self._get_setting(SETTINGS_KEY) or {}
         for section, values in stored.items():
             if isinstance(values, dict) and isinstance(cfg.get(section), dict):
-                cfg[section].update({k: v for k, v in values.items() if v is not None})
+                # Empty string from DB must not override a real value from .env defaults
+                cfg[section].update({k: v for k, v in values.items()
+                                     if v is not None and (v != "" or not cfg[section].get(k))})
             elif section in cfg and not isinstance(cfg[section], dict):
                 cfg[section] = values
         if (cfg["slack"].get("channels") or "").strip() == "next-gen*":   # old default missed #nextgen-*
@@ -380,13 +382,15 @@ class NextGenHubService:
             text = _read(f)
             area = f.relative_to(plat / "tools/e2e/ui/specs").parts[0]
             a = ui_areas.setdefault(area, {"area": area, "domain": UI_AREA_DOMAIN.get(area, "Web shell"),
-                                           "files": 0, "tests": 0, "skipped": 0})
+                                           "files": 0, "tests": 0, "skipped": 0, "test_names": []})
             a["files"] += 1
             a["tests"] += _count(UI_TEST_COUNT_RE, text)
             _note_acs(ac_refs, text)
             a["skipped"] += len(re.findall(r"^\s*test\.(skip|fixme)\(", text, re.M))
             for _, _, _, title in UI_TEST_RE.findall(text):
                 titles[a["domain"]].append(f"[ui:{area}] {title}")
+                if len(a["test_names"]) < 60:
+                    a["test_names"].append(title)
             for prefix, num in UI_TAG_RE.findall(text):
                 tags_by_area[prefix].add(num)
 
@@ -397,7 +401,7 @@ class NextGenHubService:
             names = [m[1] for m in API_TEST_RE.findall(text)]
             _note_acs(ac_refs, text)
             dom = domain_of(str(f.relative_to(repo)))
-            api_suites.append({"suite": f.name, "domain": dom, "cases": len(names)})
+            api_suites.append({"suite": f.name, "domain": dom, "cases": len(names), "test_names": names[:60]})
             titles[dom].extend(f"[api:{f.stem}] {n}" for n in names)
 
         # Unit / use-case / contract (jest)

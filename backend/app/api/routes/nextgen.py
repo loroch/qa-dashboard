@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from app.services.nextgen_ai_service import get_nextgen_ai_service
 from app.services.nextgen_hub_service import get_nextgen_hub_service
 from app.services.nextgen_lab_service import DEFAULT_ROUTES, TEMPLATES, get_nextgen_lab_service
+from app.services import nextgen_tests_service as _tests_svc
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/nextgen", tags=["nextgen"])
@@ -230,3 +231,49 @@ async def lab_shot(run_id: int, n: int):
     if not p.exists():
         raise HTTPException(status_code=404, detail="No screenshot")
     return FileResponse(p, media_type="image/png")
+
+
+# ── Tests: QA recommendations, AI descriptions, CI runs ─────────────────────
+
+@router.get("/tests/recommendations")
+async def tests_recommendations():
+    return {"recommendations": await _tests_svc.list_recommendations()}
+
+
+@router.post("/tests/recommendations")
+async def tests_add_recommendation(body: dict):
+    if not body.get("name"):
+        raise HTTPException(status_code=400, detail="name is required")
+    return await _guard(_tests_svc.add_recommendation(body), "Add recommendation")
+
+
+@router.patch("/tests/recommendations/{rec_id}")
+async def tests_update_recommendation(rec_id: int, body: dict):
+    return await _guard(_tests_svc.update_recommendation(rec_id, body), "Update recommendation")
+
+
+@router.delete("/tests/recommendations/{rec_id}")
+async def tests_delete_recommendation(rec_id: int):
+    await _tests_svc.delete_recommendation(rec_id)
+    return {"ok": True}
+
+
+@router.post("/tests/describe")
+async def tests_describe(body: dict):
+    area = body.get("area", "")
+    test_names = body.get("test_names", [])
+    text = await _guard(_tests_svc.describe_area(area, test_names), "AI describe area")
+    return {"area": area, "description": text}
+
+
+@router.get("/tests/ci-runs")
+async def tests_ci_runs():
+    cfg = await _hub().get_config(reveal=True)
+    return {"runs": await _tests_svc.get_ci_last_runs(cfg)}
+
+
+@router.get("/tests/plan-area/{area}")
+async def tests_plan_area(area: str):
+    import asyncio
+    result = await asyncio.to_thread(_tests_svc.get_plan_area, area.upper())
+    return result

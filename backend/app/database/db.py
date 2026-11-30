@@ -137,6 +137,24 @@ class AutomationRunORM(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class QaTestRecommendationORM(Base):
+    """QA-team-recommended tests to add on top of R&D automation."""
+    __tablename__ = "qa_test_recommendations"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    test_type = Column(String(20), nullable=False, index=True)   # ui-e2e | api-e2e | unit | manual
+    area = Column(String(100), nullable=False, index=True)       # e.g. "cameras", "ptz"
+    domain = Column(String(100), nullable=True)
+    name = Column(String(300), nullable=False)
+    description = Column(Text, nullable=True)
+    priority = Column(String(20), default="medium")              # high | medium | low
+    status = Column(String(20), default="suggested", index=True) # suggested | in-progress | done
+    jira_key = Column(String(50), nullable=True)
+    created_by = Column(String(100), default="QA")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 class AutomationRunResultORM(Base):
     """A single step's outcome within an automation run."""
     __tablename__ = "automation_run_results"

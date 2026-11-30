@@ -7,6 +7,7 @@ import {
   LayoutDashboard, ListChecks, ShieldAlert, FlaskConical, Server, PlayCircle, Sparkles, MessageSquare, Bell,
   Settings, Loader2, CheckCircle2, XCircle, AlertTriangle, Info, GitMerge, ExternalLink, X, Search, Play,
   Wand2, Copy, RefreshCw, Rocket, CircleDot, Palette,
+  ChevronDown, ChevronRight, Plus, Trash2, ClipboardList, BookOpen,
 } from 'lucide-react'
 
 // Snapshot builds, AI calls and lab runs are slow
@@ -99,6 +100,82 @@ function Table({ columns, rows, max = 520, onRow }) {
           {!rows.length && <tr><td colSpan={columns.length} className="px-2 py-4 text-center text-gray-500">Nothing to show</td></tr>}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+const _cleanBranch = (s) => s.replace(/^Merge branch '([^']+)' into '?main'?.*/, '$1').replace(/^Merge branch '([^']+)'.*/, '$1')
+
+function MergeList({ changes = [], limit = 30, onIssue }) {
+  const [expanded, setExpanded] = useState(null)
+  const items = changes.slice(0, limit)
+  if (!items.length) return <p className="text-xs text-gray-500">No merges in snapshot.</p>
+  return (
+    <div className="space-y-px max-h-80 overflow-y-auto">
+      {items.map((c, i) => {
+        const isOpen = expanded === i
+        const branch = _cleanBranch(c.subject)
+        const hasTests = (c.test_files || []).length > 0
+        const domainList = Object.entries(c.domains || {}).sort((a, b) => b[1] - a[1])
+        return (
+          <div key={c.sha || i}>
+            <div
+              onClick={() => setExpanded(isOpen ? null : i)}
+              className={`flex items-start gap-2 px-2 py-1.5 rounded cursor-pointer text-xs hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors ${isOpen ? 'bg-gray-50 dark:bg-slate-800' : ''}`}
+            >
+              {isOpen ? <ChevronDown className="h-3 w-3 text-gray-400 flex-shrink-0 mt-0.5" /> : <ChevronRight className="h-3 w-3 text-gray-400 flex-shrink-0 mt-0.5" />}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-medium truncate max-w-xs" title={branch}>{branch}</span>
+                  {c.keys.length > 0 && (
+                    <span className="flex flex-wrap gap-1" onClick={e => e.stopPropagation()}>
+                      {c.keys.map(k => (
+                        <button key={k} className="font-mono text-brand-600 dark:text-brand-300 hover:underline"
+                          onClick={() => onIssue && onIssue(k)}>{k}</button>
+                      ))}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-3 mt-0.5 text-[11px] text-gray-400 flex-wrap">
+                  <span>{ago(c.date)}</span>
+                  {c.author && <span className="text-gray-500 dark:text-gray-400">{c.author}</span>}
+                  <span title={`${c.files} files changed`}>{c.files} files</span>
+                  {hasTests && <span className="text-green-600 dark:text-green-400">{c.test_files.length} test file{c.test_files.length !== 1 ? 's' : ''}</span>}
+                  {!hasTests && <span className="text-amber-500">no test files</span>}
+                  {domainList.slice(0, 3).map(([dom, n]) => (
+                    <span key={dom} className="px-1 rounded bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300">{dom} {n}</span>
+                  ))}
+                </div>
+              </div>
+              <div className="flex-shrink-0">
+                {c.deployed === true ? <Pill tone="green">deployed</Pill> : c.deployed === false ? <Pill tone="amber">not yet</Pill> : <Pill>?</Pill>}
+              </div>
+            </div>
+            {isOpen && (
+              <div className="ml-5 mr-2 mb-2 mt-0.5 p-2.5 bg-gray-50 dark:bg-slate-800/60 rounded-lg text-xs space-y-2">
+                <div className="font-mono text-gray-500 select-all">{c.sha}</div>
+                <p className="text-gray-700 dark:text-gray-300">{c.subject}</p>
+                {domainList.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {domainList.map(([dom, n]) => (
+                      <span key={dom} className="px-1.5 py-0.5 rounded bg-gray-200 dark:bg-slate-700 text-gray-600 dark:text-gray-300">{dom} <b>{n}</b> files</span>
+                    ))}
+                  </div>
+                )}
+                {hasTests && (
+                  <div>
+                    <p className="font-medium text-green-700 dark:text-green-400 mb-1">Test files touched:</p>
+                    <ul className="space-y-0.5 font-mono text-[11px] text-gray-600 dark:text-gray-400">
+                      {c.test_files.map(f => <li key={f} className="truncate" title={f}>{f}</li>)}
+                    </ul>
+                  </div>
+                )}
+                {!hasTests && <p className="text-amber-600 dark:text-amber-400">No test files in this merge — verify manually if the change needs test coverage.</p>}
+              </div>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -333,11 +410,7 @@ function Overview({ snap, openIssue, goTab }) {
                    <span className="text-gray-600 dark:text-slate-400">{d.reasons.slice(0, 2).join('; ') || '—'}</span>])} />
         </Card>
         <Card title="Latest merges to main" icon={GitMerge}>
-          <Table max={330} columns={['When', 'Change', 'Tickets', 'On env']}
-                 rows={snap.recent_changes.slice(0, 25).map(c => [
-                   <span className="whitespace-nowrap">{ago(c.date)}</span>, c.subject.replace(/^Merge branch '([^']+)' into '?main'?/, '$1'),
-                   <span className="flex flex-wrap gap-1">{c.keys.map(k => <button key={k} className="font-mono text-brand-600 dark:text-brand-300 hover:underline" onClick={() => openIssue(k)}>{k}</button>)}</span>,
-                   c.deployed === true ? <Pill tone="green">deployed</Pill> : c.deployed === false ? <Pill tone="amber">not yet</Pill> : <Pill>?</Pill>])} />
+          <MergeList changes={snap.recent_changes} limit={30} onIssue={openIssue} />
         </Card>
       </div>
     </div>
@@ -667,14 +740,516 @@ function Domains({ snap, toAdvisor }) {
   )
 }
 
+// ---------------------------------------------------------------- tests helpers
+
+const ciTone = (s) => ({ success: 'green', failed: 'red', running: 'blue', pending: 'amber', canceled: 'gray', skipped: 'gray', manual: 'gray' }[s] || 'gray')
+const priTone = (p) => ({ high: 'red', medium: 'amber', low: 'blue' }[p] || 'gray')
+const recTone = (s) => ({ suggested: 'purple', 'in-progress': 'amber', done: 'green' }[s] || 'gray')
+
+function ExpandRow({ label, children }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button onClick={() => setOpen(o => !o)}
+              className="flex items-center gap-1 text-brand-600 dark:text-brand-300 hover:underline text-xs">
+        {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+        {label}
+      </button>
+      {open && <div className="mt-1">{children}</div>}
+    </>
+  )
+}
+
+function TestNameList({ names }) {
+  const [all, setAll] = useState(false)
+  const shown = all ? names : names.slice(0, 15)
+  return (
+    <div className="bg-gray-50 dark:bg-slate-800 rounded p-2 text-xs space-y-0.5 mt-1">
+      {shown.map((n, i) => (
+        <div key={i} className="text-gray-700 dark:text-gray-300 truncate flex gap-1.5" title={n}>
+          <span className="text-gray-400 dark:text-gray-500 select-none font-mono w-6 text-right flex-shrink-0">{i + 1}.</span>
+          <span>{n}</span>
+        </div>
+      ))}
+      {names.length > 15 && !all && (
+        <button onClick={() => setAll(true)} className="text-brand-600 dark:text-brand-300 hover:underline mt-1">
+          + {names.length - 15} more…
+        </button>
+      )}
+    </div>
+  )
+}
+
+function AiDescCell({ area, testNames }) {
+  const [desc, setDesc] = useState(null)
+  const [loading, setLoading] = useState(false)
+  async function load() {
+    if (desc || loading) return
+    setLoading(true)
+    try {
+      const r = await post('/tests/describe', { area, test_names: testNames })
+      setDesc(r.description)
+    } catch { setDesc('') }
+    finally { setLoading(false) }
+  }
+  return (
+    <ExpandRow label={loading ? 'Loading…' : desc ? 'What it tests' : 'Ask AI'}>
+      {!desc && !loading && (
+        <button onClick={load} className="text-xs text-brand-600 hover:underline">Generate description</button>
+      )}
+      {loading && <Loader2 className="h-3 w-3 animate-spin inline" />}
+      {desc && <p className="text-xs text-gray-600 dark:text-gray-400 italic mt-1">{desc}</p>}
+    </ExpandRow>
+  )
+}
+
+function AddRecommendationForm({ onAdd, onCancel }) {
+  const [form, setForm] = useState({ name: '', test_type: 'ui-e2e', area: '', domain: '', priority: 'medium', description: '', jira_key: '' })
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
+  const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
+  const inp = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs w-full'
+  return (
+    <div className="border border-dashed border-purple-300 dark:border-purple-700 rounded p-3 bg-purple-50 dark:bg-purple-900/20 space-y-2 text-xs">
+      <p className="font-semibold text-purple-800 dark:text-purple-300">Add QA Recommended Test</p>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="block text-gray-500 mb-0.5">Test name *</label>
+          <input className={inp} value={form.name} onChange={e => set('name', e.target.value)} placeholder="e.g. PTZ presets persist across sessions" />
+        </div>
+        <div>
+          <label className="block text-gray-500 mb-0.5">Area / module</label>
+          <input className={inp} value={form.area} onChange={e => set('area', e.target.value)} placeholder="e.g. cameras, ptz, bookmarks" />
+        </div>
+        <div>
+          <label className="block text-gray-500 mb-0.5">Type</label>
+          <select className={sel} value={form.test_type} onChange={e => set('test_type', e.target.value)}>
+            <option value="ui-e2e">UI e2e (Playwright)</option>
+            <option value="api-e2e">API e2e</option>
+            <option value="unit">Unit / integration</option>
+            <option value="manual">Manual</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-gray-500 mb-0.5">Priority</label>
+          <select className={sel} value={form.priority} onChange={e => set('priority', e.target.value)}>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-gray-500 mb-0.5">Jira key (optional)</label>
+          <input className={inp} value={form.jira_key} onChange={e => set('jira_key', e.target.value)} placeholder="K1NG-1234" />
+        </div>
+        <div>
+          <label className="block text-gray-500 mb-0.5">Domain</label>
+          <input className={inp} value={form.domain} onChange={e => set('domain', e.target.value)} placeholder="e.g. Video" />
+        </div>
+      </div>
+      <div>
+        <label className="block text-gray-500 mb-0.5">Description / what to test</label>
+        <textarea className={inp + ' resize-none'} rows={2} value={form.description} onChange={e => set('description', e.target.value)} placeholder="Describe the scenario or gap this test should cover…" />
+      </div>
+      <div className="flex gap-2 mt-1">
+        <button onClick={() => form.name && onAdd(form)}
+                className="px-3 py-1 bg-purple-600 text-white rounded text-xs hover:bg-purple-700 disabled:opacity-50"
+                disabled={!form.name}>Add</button>
+        <button onClick={onCancel} className="px-3 py-1 border border-gray-300 dark:border-slate-600 rounded text-xs hover:bg-gray-50 dark:hover:bg-slate-700">Cancel</button>
+      </div>
+    </div>
+  )
+}
+
+function QARecommendations({ jiraBase }) {
+  const qc = useQueryClient()
+  const recQ = useQuery({ queryKey: ['ng-recs'], queryFn: () => get('/tests/recommendations') })
+  const [adding, setAdding] = useState(false)
+  const addM = useMutation({
+    mutationFn: (data) => post('/tests/recommendations', data),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['ng-recs'] }); setAdding(false) },
+  })
+  const delM = useMutation({
+    mutationFn: (id) => api.delete(`/tests/recommendations/${id}`).then(r => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['ng-recs'] }),
+  })
+  const updM = useMutation({
+    mutationFn: ({ id, data }) => api.patch(`/tests/recommendations/${id}`, data).then(r => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['ng-recs'] }),
+  })
+
+  const recs = recQ.data?.recommendations || []
+  const typeLabel = { 'ui-e2e': 'UI e2e', 'api-e2e': 'API e2e', unit: 'Unit', manual: 'Manual' }
+
+  return (
+    <Card title="QA Recommended Tests" icon={ClipboardList}
+          right={<button onClick={() => setAdding(a => !a)} className="flex items-center gap-1 text-xs text-purple-600 dark:text-purple-400 hover:underline"><Plus className="h-3 w-3" />Add</button>}>
+      {adding && <div className="mb-3"><AddRecommendationForm onAdd={d => addM.mutate(d)} onCancel={() => setAdding(false)} /></div>}
+      {!recs.length && !adding && <p className="text-xs text-gray-500 py-2">No QA recommendations yet. Click Add to suggest a test the R&amp;D automation doesn&apos;t cover.</p>}
+      {!!recs.length && (
+        <div className="space-y-2">
+          {recs.map(r => (
+            <div key={r.id} className="border border-gray-200 dark:border-slate-700 rounded p-2 text-xs">
+              <div className="flex items-start gap-2 flex-wrap">
+                <Pill tone="purple">QA</Pill>
+                <Pill tone={priTone(r.priority)}>{r.priority}</Pill>
+                <Pill tone="gray">{typeLabel[r.test_type] || r.test_type}</Pill>
+                <Pill tone={recTone(r.status)}>{r.status}</Pill>
+                {r.area && <Pill tone="gray">{r.area}</Pill>}
+                {r.jira_key && <JiraLink k={r.jira_key} base={jiraBase} />}
+                <span className="flex-1 font-medium text-gray-800 dark:text-gray-200">{r.name}</span>
+                <div className="flex gap-1 ml-auto">
+                  {r.status !== 'done' && (
+                    <button onClick={() => updM.mutate({ id: r.id, data: { status: r.status === 'suggested' ? 'in-progress' : 'done' } })}
+                            className="text-gray-400 hover:text-green-600 dark:hover:text-green-400 transition-colors" title="Advance status">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button onClick={() => { if (window.confirm('Delete this recommendation?')) delM.mutate(r.id) }}
+                          className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors" title="Delete">
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              {r.description && <p className="mt-1 text-gray-500 dark:text-gray-400 italic">{r.description}</p>}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  )
+}
+
 // ---------------------------------------------------------------- tests
 
-function Tests({ snap }) {
+const FEAS_LABEL = { a: 'automatable now', b: 'needs enabler', c: 'manual / blocked' }
+const FEAS_TONE  = { a: 'green', b: 'blue', c: 'gray' }
+
+const PLAN_AREA_NAMES = {
+  AUD:'Audit log', AUTH:'Authentication & sessions', BM:'Bookmarks',
+  CAMIMP:'Camera import wizard', DOCK:'Video dock', EXP:'Export',
+  FLAG:'Feature flags', ICON:'Icons / UI chrome', IDP:'Identity provider (federated sign-in)',
+  KEYS:'Keyboard shortcuts', LIVE:'Live wall', LOCALE:'Localisation (RTL / i18n)',
+  ORG:'Organizations', PANE:'Camera pane / video panel', PB:'Playback',
+  PTZ:'PTZ (pan-tilt-zoom & presets)', PWP:'Password policy', ROLE:'Roles & permissions',
+  ROWMENU:'Row context-menu', SESS:'Session management', SET:'Settings pages',
+  SETSHELL:'Settings shell', SHELL:'Shell / navigation', SNAP:'Snapshot / still capture',
+  STAT:'Statistics / health report', STREAM:'Video stream', SV:'Saved views',
+  SWEEP:'Sweeps', TOUR:'Tours', TREE:'Camera tree', TREEADM:'Camera tree admin',
+  TREEIMP:'Camera tree import', USR:'Users', WIN:'Floating windows', WM:'Watermark admin',
+}
+
+function PlanAreaDetail({ area, jiraBase }) {
+  const q = useQuery({
+    queryKey: ['ng-plan-area', area],
+    queryFn: () => get(`/tests/plan-area/${area}`),
+    staleTime: 10 * 60 * 1000,
+  })
+  if (q.isLoading) return <p className="text-xs text-gray-400 py-2">Loading cases…</p>
+  if (q.error || !q.data) return <p className="text-xs text-red-500 py-2">Could not load plan cases.</p>
+  const { name, cases = [], total, automated } = q.data
+  const jiraSearch = `${jiraBase}/issues/?jql=project%3DK1NG%20AND%20text%20~%20%22${encodeURIComponent(name)}%22%20ORDER%20BY%20created%20DESC`
+  const gaps = cases.filter(c => !c.automated)
+  return (
+    <div className="mt-2 space-y-2">
+      <div className="flex items-center gap-3 flex-wrap">
+        <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">{name}</span>
+        <a href={jiraSearch} target="_blank" rel="noreferrer"
+           className="text-xs text-brand-600 dark:text-brand-300 hover:underline flex items-center gap-1">
+          Search in Jira ↗
+        </a>
+        <span className="text-xs text-gray-500">{automated}/{total} automated</span>
+      </div>
+      {gaps.length > 0 && (
+        <div>
+          <p className="text-xs font-medium text-amber-700 dark:text-amber-400 mb-1">{gaps.length} not yet automated:</p>
+          <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
+            {gaps.map(c => (
+              <div key={c.id} className="flex gap-2 text-xs items-start">
+                <span className="font-mono text-gray-400 flex-shrink-0 w-24">{c.id}</span>
+                <Pill tone={FEAS_TONE[c.feasibility]}>{c.priority}</Pill>
+                <span className="text-gray-600 dark:text-gray-300">{c.scenario}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {cases.filter(c => c.automated).length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-gray-500 hover:text-gray-700">
+            {cases.filter(c => c.automated).length} automated cases ▸
+          </summary>
+          <div className="space-y-1 mt-1 max-h-40 overflow-y-auto pr-1">
+            {cases.filter(c => c.automated).map(c => (
+              <div key={c.id} className="flex gap-2 items-start">
+                <span className="font-mono text-gray-400 flex-shrink-0 w-24">{c.id}</span>
+                <span className="text-green-600 dark:text-green-400">✓</span>
+                <span className="text-gray-600 dark:text-gray-300">{c.scenario}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  )
+}
+
+function UiAreaPanel({ ui }) {
+  const [expanded, setExpanded] = useState(null)
+  const areas = (ui?.areas || []).slice().sort((a, b) => b.tests - a.tests)
+  const maxTests = areas.reduce((m, a) => Math.max(m, a.tests), 0)
+  const totalTests = areas.reduce((s, a) => s + a.tests, 0)
+  const totalFiles = areas.reduce((s, a) => s + a.files, 0)
+  const totalSkipped = areas.reduce((s, a) => s + (a.skipped || 0), 0)
+  const byDomain = {}
+  for (const a of areas) byDomain[a.domain] = (byDomain[a.domain] || 0) + a.tests
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-4 text-sm">
+        <span><span className="font-semibold">{areas.length}</span> <span className="text-gray-500">areas</span></span>
+        <span><span className="font-semibold">{totalTests.toLocaleString()}</span> <span className="text-gray-500">tests</span></span>
+        <span><span className="font-semibold">{totalFiles}</span> <span className="text-gray-500">spec files</span></span>
+        {totalSkipped > 0 && <span className="text-amber-700 dark:text-amber-400"><span className="font-semibold">{totalSkipped}</span> skipped</span>}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {Object.entries(byDomain).sort((a, b) => b[1] - a[1]).map(([dom, cnt]) => (
+          <span key={dom} className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300">
+            {dom} <span className="font-semibold">{cnt}</span>
+          </span>
+        ))}
+      </div>
+      <p className="text-xs text-gray-400">Click any area to see test names & AI description</p>
+      <div className="max-h-96 overflow-y-auto space-y-px">
+        {areas.map((a, i) => {
+          const isOpen = expanded === i
+          const barPct = maxTests ? Math.round(a.tests / maxTests * 100) : 0
+          const hasSkipped = (a.skipped || 0) > 0
+          return (
+            <div key={a.area}>
+              <div
+                onClick={() => setExpanded(isOpen ? null : i)}
+                title={`${a.domain} · ${a.tests} tests · ${a.files} spec files${hasSkipped ? ` · ${a.skipped} skipped` : ''}`}
+                className={`flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer text-xs hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors ${isOpen ? 'bg-gray-50 dark:bg-slate-800' : ''}`}
+              >
+                {isOpen ? <ChevronDown className="h-3 w-3 text-gray-400 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 text-gray-400 flex-shrink-0" />}
+                <div className="flex-shrink-0 w-44">
+                  <span className="font-medium">{a.area}</span>
+                  <span className="text-gray-400 dark:text-gray-500 ml-1.5 text-[11px]">{a.domain}</span>
+                </div>
+                <div className="flex-1 h-1 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden">
+                  <div className={`h-full rounded-full ${hasSkipped ? 'bg-amber-500' : 'bg-blue-500'}`} style={{ width: `${barPct}%` }} />
+                </div>
+                <span className="font-mono text-xs font-semibold w-10 text-right text-blue-700 dark:text-blue-400">{a.tests}</span>
+                {hasSkipped
+                  ? <span className="text-[11px] text-amber-600 dark:text-amber-400 w-16 text-right whitespace-nowrap">{a.skipped} skipped</span>
+                  : <span className="w-16" />}
+                <span className="text-gray-400 w-14 text-right text-[11px]">{a.files} files</span>
+              </div>
+              {isOpen && (
+                <div className="ml-6 mr-2 mb-2 mt-1 p-3 bg-gray-50 dark:bg-slate-800/60 rounded-lg" onClick={e => e.stopPropagation()}>
+                  {(a.test_names || []).length ? (
+                    <>
+                      <p className="text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">{a.test_names.length} test{a.test_names.length !== 1 ? 's' : ''} in specs</p>
+                      <TestNameList names={a.test_names} />
+                      <div className="mt-2"><AiDescCell area={a.area} testNames={a.test_names} /></div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-gray-400 italic">No test names — click Refresh to rebuild snapshot.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function ApiSuitesPanel({ api }) {
+  const [expanded, setExpanded] = useState(null)
+  const suites = (api?.suites || []).slice().sort((a, b) => b.cases - a.cases)
+  const maxCases = suites.reduce((m, s) => Math.max(m, s.cases), 0)
+  const totalCases = suites.reduce((s, x) => s + x.cases, 0)
+  const byDomain = {}
+  for (const s of suites) byDomain[s.domain] = (byDomain[s.domain] || 0) + s.cases
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-4 text-sm">
+        <span><span className="font-semibold">{suites.length}</span> <span className="text-gray-500">suites</span></span>
+        <span><span className="font-semibold">{totalCases.toLocaleString()}</span> <span className="text-gray-500">test cases</span></span>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {Object.entries(byDomain).sort((a, b) => b[1] - a[1]).map(([dom, cnt]) => (
+          <span key={dom} className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300">
+            {dom} <span className="font-semibold">{cnt}</span>
+          </span>
+        ))}
+      </div>
+      <p className="text-xs text-gray-400">Click any suite to see test cases & AI description</p>
+      <div className="max-h-80 overflow-y-auto space-y-px">
+        {suites.map((s, i) => {
+          const isOpen = expanded === i
+          const barPct = maxCases ? Math.round(s.cases / maxCases * 100) : 0
+          return (
+            <div key={s.suite}>
+              <div
+                onClick={() => setExpanded(isOpen ? null : i)}
+                className={`flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer text-xs hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors ${isOpen ? 'bg-gray-50 dark:bg-slate-800' : ''}`}
+              >
+                {isOpen ? <ChevronDown className="h-3 w-3 text-gray-400 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 text-gray-400 flex-shrink-0" />}
+                <div className="flex-shrink-0 w-52">
+                  <span className="font-medium font-mono">{s.suite}</span>
+                  <span className="text-gray-400 dark:text-gray-500 ml-1.5 text-[11px]">{s.domain}</span>
+                </div>
+                <div className="flex-1 h-1 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden">
+                  <div className="h-full bg-indigo-500 rounded-full" style={{ width: `${barPct}%` }} />
+                </div>
+                <span className="font-mono text-xs font-semibold w-12 text-right text-indigo-700 dark:text-indigo-400">{s.cases}</span>
+              </div>
+              {isOpen && (
+                <div className="ml-6 mr-2 mb-2 mt-1 p-3 bg-gray-50 dark:bg-slate-800/60 rounded-lg" onClick={e => e.stopPropagation()}>
+                  {(s.test_names || []).length ? (
+                    <>
+                      <p className="text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">{s.test_names.length} test case{s.test_names.length !== 1 ? 's' : ''}:</p>
+                      <TestNameList names={s.test_names} />
+                      <div className="mt-2"><AiDescCell area={s.suite.replace('.mjs', '')} testNames={s.test_names} /></div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-gray-500 italic">Test names not available — rebuild snapshot.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function UnitTestsPanel({ unit }) {
+  const [expanded, setExpanded] = useState(null)
+  const projects = (unit?.projects || []).slice().sort((a, b) => b.cases - a.cases)
+  const maxCases = projects.reduce((m, p) => Math.max(m, p.cases), 0)
+  const totalCases = projects.reduce((s, p) => s + p.cases, 0)
+  const totalFiles = projects.reduce((s, p) => s + p.files, 0)
+  const byDomain = {}
+  for (const p of projects) byDomain[p.domain] = (byDomain[p.domain] || 0) + p.cases
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-4 text-sm">
+        <span><span className="font-semibold">{projects.length}</span> <span className="text-gray-500">projects</span></span>
+        <span><span className="font-semibold">{totalCases.toLocaleString()}</span> <span className="text-gray-500">unit cases</span></span>
+        <span><span className="font-semibold">{totalFiles}</span> <span className="text-gray-500">test files</span></span>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {Object.entries(byDomain).sort((a, b) => b[1] - a[1]).map(([dom, cnt]) => (
+          <span key={dom} className="text-xs px-2 py-0.5 rounded-full bg-gray-100 dark:bg-slate-700 text-gray-600 dark:text-gray-300">
+            {dom} <span className="font-semibold">{cnt}</span>
+          </span>
+        ))}
+      </div>
+      <p className="text-xs text-gray-400">Click any project to highlight it</p>
+      <div className="max-h-80 overflow-y-auto space-y-px">
+        {projects.map((p, i) => {
+          const isOpen = expanded === i
+          const barPct = maxCases ? Math.round(p.cases / maxCases * 100) : 0
+          return (
+            <div key={p.project}
+              onClick={() => setExpanded(isOpen ? null : i)}
+              className={`flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer text-xs hover:bg-gray-50 dark:hover:bg-slate-800 transition-colors ${isOpen ? 'bg-gray-50 dark:bg-slate-800 ring-1 ring-inset ring-gray-200 dark:ring-slate-600' : ''}`}
+            >
+              <div className="flex-shrink-0 w-52">
+                <span className="font-mono font-medium">{p.project}</span>
+                <span className="text-gray-400 dark:text-gray-500 ml-1.5 text-[11px]">{p.domain}</span>
+              </div>
+              <div className="flex-1 h-1 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden">
+                <div className="h-full bg-teal-500 rounded-full" style={{ width: `${barPct}%` }} />
+              </div>
+              <span className="font-mono text-xs font-semibold w-16 text-right text-teal-700 dark:text-teal-400">{p.cases.toLocaleString()}</span>
+              <span className="text-gray-400 w-10 text-right">{p.files}f</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function PlanCoveragePanel({ plan, jiraBase }) {
+  const [expanded, setExpanded] = useState(null)
+  const areas = (plan.areas || []).slice().sort((a, b) => (a.automated / a.planned) - (b.automated / b.planned))
+  const totalPlanned = areas.reduce((s, a) => s + a.planned, 0)
+  const totalAuto = areas.reduce((s, a) => s + a.automated, 0)
+  const pctAll = totalPlanned ? Math.round(totalAuto / totalPlanned * 100) : 0
+  return (
+    <div>
+      <div className="flex items-center gap-3 mb-3">
+        <div className="h-2 flex-1 bg-gray-100 dark:bg-slate-700 rounded-sm overflow-hidden">
+          <div className="h-2 rounded-sm" style={{ width: `${pctAll}%`, background: pctAll >= 80 ? STATUS.good : STATUS.warning }} />
+        </div>
+        <span className="text-sm font-semibold tabular-nums">{pctAll}%</span>
+        <span className="text-xs text-gray-500">{fmtN(totalAuto)}/{fmtN(totalPlanned)} automated</span>
+      </div>
+      <p className="text-xs text-gray-400 mb-2">Click any area to see planned test cases and Jira link</p>
+      <div className="max-h-80 overflow-y-auto space-y-px">
+        {areas.map(a => {
+          const isOpen = expanded === a.area
+          const pctArea = a.planned ? Math.round(a.automated / a.planned * 100) : 0
+          const hasGap = a.automated < a.planned
+          return (
+            <div key={a.area} className="border border-gray-100 dark:border-slate-700 rounded">
+              <div className="flex items-center gap-2 px-2 py-1.5 cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-800"
+                   title={PLAN_AREA_NAMES[a.area] || a.area}
+                   onClick={() => setExpanded(isOpen ? null : a.area)}>
+                {isOpen ? <ChevronDown className="h-3 w-3 text-gray-400 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 text-gray-400 flex-shrink-0" />}
+                <div className="flex-shrink-0 w-36">
+                  <span className={`font-mono text-xs font-semibold ${hasGap ? 'text-amber-700 dark:text-amber-400' : 'text-green-700 dark:text-green-400'}`}>{a.area}</span>
+                  <span className="text-xs text-gray-400 dark:text-gray-500 ml-1.5">{PLAN_AREA_NAMES[a.area] || ''}</span>
+                </div>
+                <div className="h-1.5 w-24 bg-gray-100 dark:bg-slate-700 rounded-sm overflow-hidden flex-shrink-0">
+                  <div className="h-1.5" style={{ width: `${pctArea}%`, background: pctArea < 50 ? STATUS.warning : STATUS.good }} />
+                </div>
+                <span className="text-xs tabular-nums text-gray-600 dark:text-gray-400 w-10 flex-shrink-0">{pctArea}%</span>
+                <span className="text-xs text-gray-500 flex-shrink-0">{a.automated}/{a.planned}</span>
+                {hasGap && <span className="text-xs text-amber-600 dark:text-amber-400 ml-auto">{a.planned - a.automated} gaps</span>}
+                {!hasGap && <span className="text-xs text-green-600 dark:text-green-400 ml-auto">✓ full</span>}
+              </div>
+              {isOpen && (
+                <div className="px-3 pb-3 border-t border-gray-100 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/50">
+                  <PlanAreaDetail area={a.area} jiraBase={jiraBase} />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function Tests({ snap, jiraBase }) {
   const t = snap.tests || {}
   const plan = t.plan || {}
   const ci = t.ci || []
+
+  const ciRunsQ = useQuery({
+    queryKey: ['ng-ci-runs'],
+    queryFn: () => get('/tests/ci-runs'),
+    staleTime: 300000,
+  })
+  const ciRunMap = useMemo(() => {
+    const m = {}
+    for (const r of ciRunsQ.data?.runs || []) m[r.job] = r
+    return m
+  }, [ciRunsQ.data])
+
   return (
     <div className="space-y-4">
+      {/* ── Stats row ── */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <Stat label="UI e2e (Playwright)" value={fmtN(t.ui?.tests)} sub={`${fmtN(t.ui?.files)} spec files · ${fmtN(t.ui?.skipped)} skipped`} />
         <Stat label="API e2e cases" value={fmtN(t.api?.cases)} sub={`${t.api?.suites?.length || 0} suites`} />
@@ -685,33 +1260,46 @@ function Tests({ snap }) {
               sub={plan.total ? `${fmtN(snap.summary.plan_automated)} of ${fmtN(plan.total)} · ${plan.need_player} need the player, ${plan.manual} manual` : ''} />
       </div>
 
+      {/* ── CI gates + Coverage plan ── */}
       <div className="grid xl:grid-cols-2 gap-4">
         <Card title="CI gates (.gitlab-ci.yml)" icon={CheckCircle2}>
           <div className="flex flex-wrap gap-1.5">
-            {ci.map(j => <Pill key={j.job + j.file} tone={j.placeholder ? 'red' : 'green'} title={j.file}>{j.job}{j.placeholder ? ' (placeholder)' : ''}</Pill>)}
+            {ci.map(j => {
+              const run = ciRunMap[j.job]
+              return (
+                <span key={j.job + j.file} title={run ? `Last: ${run.status} · ${ago(run.finished_at)}` : j.file}>
+                  <Pill tone={j.placeholder ? 'red' : run ? ciTone(run.status) : 'green'}>
+                    {j.job}{j.placeholder ? ' (placeholder)' : ''}
+                    {run && !j.placeholder && <span className="ml-1 opacity-60">{ago(run.finished_at)}</span>}
+                  </Pill>
+                </span>
+              )
+            })}
           </div>
-          <p className="text-xs text-gray-500 mt-2">Red = a job that only prints a placeholder. None of the e2e suites, the real-Postgres checks or load tests are wired into CI — they run on a laptop.</p>
+          <p className="text-xs text-gray-500 mt-2">Red = placeholder. {ciRunsQ.isLoading ? 'Loading CI run status…' : ciRunsQ.data?.runs?.length ? `${ciRunsQ.data.runs.length} jobs fetched from GitLab.` : 'CI run status not available (configure GitLab token).'}</p>
         </Card>
-        <Card title="UI coverage plan vs automated specs (docs/e2e-ui-coverage-plan.md)" icon={FlaskConical}>
-          <Table max={300} columns={['Area', 'Planned cases', 'Automated', 'Coverage']}
-                 rows={(plan.areas || []).sort((a, b) => (a.automated / a.planned) - (b.automated / b.planned)).map(a => [a.area, a.planned, a.automated,
-                   <div className="flex items-center gap-2"><div className="h-2 w-20 bg-gray-100 dark:bg-slate-700 rounded-sm overflow-hidden"><div className="h-2" style={{ width: pct(a.automated, a.planned), background: a.automated / a.planned < 0.5 ? STATUS.warning : STATUS.good }} /></div>{pct(a.automated, a.planned)}</div>])} />
+        <Card title="UI coverage plan vs automated specs" icon={FlaskConical}>
+          <PlanCoveragePanel plan={plan} jiraBase={jiraBase} />
         </Card>
       </div>
 
-      <div className="grid xl:grid-cols-3 gap-4">
-        <Card title="UI e2e by area" icon={PlayCircle}>
-          <Table max={380} columns={['Area', 'Domain', 'Files', 'Tests', 'Skipped']}
-                 rows={(t.ui?.areas || []).map(a => [a.area, a.domain, a.files, a.tests, a.skipped || 0])} />
-        </Card>
-        <Card title="API e2e suites" icon={Server}>
-          <Table max={380} columns={['Suite', 'Domain', 'Cases']} rows={(t.api?.suites || []).map(s => [s.suite, s.domain, s.cases])} />
-        </Card>
-        <Card title="Unit tests by project" icon={FlaskConical}>
-          <Table max={380} columns={['Project', 'Domain', 'Files', 'Cases']}
-                 rows={(t.unit?.projects || []).slice(0, 60).map(u => [u.project, u.domain, u.files, fmtN(u.cases)])} />
-        </Card>
-      </div>
+      {/* ── QA Recommendations ── */}
+      <QARecommendations jiraBase={jiraBase} />
+
+      {/* ── UI e2e by area ── */}
+      <Card title="UI e2e by area" icon={PlayCircle}>
+        <UiAreaPanel ui={t.ui} />
+      </Card>
+
+      {/* ── API e2e suites ── */}
+      <Card title="API e2e suites" icon={Server}>
+        <ApiSuitesPanel api={t.api} />
+      </Card>
+
+      {/* ── Unit tests by project ── */}
+      <Card title="Unit tests by project" icon={FlaskConical}>
+        <UnitTestsPanel unit={t.unit} />
+      </Card>
     </div>
   )
 }
