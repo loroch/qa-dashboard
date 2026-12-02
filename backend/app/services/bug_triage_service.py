@@ -167,6 +167,25 @@ class BugTriageService:
 
         return await self.cache.get_or_fetch(cache_key, fetch, ttl=180)
 
+    async def get_bugs_by_version_and_epics(
+        self, version: str, epic_keys: list[str], force_refresh: bool = False
+    ) -> list[dict]:
+        slug = hashlib.md5(f"{version}::{','.join(sorted(epic_keys))}".encode()).hexdigest()[:12]
+        cache_key = f"triage:combo:{slug}"
+        if force_refresh:
+            self.cache.invalidate(cache_key)
+
+        async def fetch():
+            keys_clause = ", ".join(f'"{k}"' for k in epic_keys)
+            jql = (
+                f'project = TMT0 AND issuetype = Bug AND fixVersion = "{version}" '
+                f'AND parent in ({keys_clause}) ORDER BY priority ASC, created DESC'
+            )
+            raw = await self.jira.search_issues(jql, fields=BUG_FIELDS, max_total=500)
+            return [_fmt_bug(i, self.jira_base_url) for i in raw]
+
+        return await self.cache.get_or_fetch(cache_key, fetch, ttl=180)
+
     async def get_bugs_by_date(
         self,
         days: int,
@@ -370,6 +389,20 @@ class BugTriageService:
                 self.cache.invalidate(k)
 
         return {"ok": True, "key": key, "field": field}
+
+    # ── Label toggle ─────────────────────────────────────────────
+
+    async def toggle_label(self, key: str, label: str, add: bool) -> dict:
+        """Add or remove a single label on a Jira issue without touching the others."""
+        issue = await self.jira.get(f"/issue/{key}?fields=labels")
+        current = [l for l in (issue.get("fields", {}).get("labels") or []) if l != label]
+        if add:
+            current.append(label)
+        await self.jira.put(f"/issue/{key}", json={"fields": {"labels": current}})
+        for k in list(self.cache._store.keys()):
+            if k.startswith("triage:"):
+                self.cache.invalidate(k)
+        return {"ok": True, "key": key, "label": label, "added": add, "labels": current}
 
     # ── Parent search (for inline parent editor) ──────────────────
 

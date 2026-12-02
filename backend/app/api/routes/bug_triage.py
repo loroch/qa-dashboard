@@ -65,7 +65,10 @@ async def get_bugs(
 ):
     svc = get_bug_triage_service()
     try:
-        if epic_keys:
+        if fix_version and epic_keys:
+            keys = [k.strip().upper() for k in epic_keys.split(",") if k.strip()]
+            bugs = await svc.get_bugs_by_version_and_epics(fix_version, keys, force_refresh=refresh)
+        elif epic_keys:
             keys = [k.strip().upper() for k in epic_keys.split(",") if k.strip()]
             if not keys:
                 raise HTTPException(status_code=400, detail="No epic keys provided")
@@ -148,6 +151,18 @@ async def search_parents(q: str = Query(..., min_length=2)):
     svc = get_bug_triage_service()
     try:
         return {"results": await svc.search_parents(q)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{issue_key}/label")
+async def toggle_label(issue_key: str, body: dict):
+    label = (body.get("label") or "").strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="label is required")
+    svc = get_bug_triage_service()
+    try:
+        return await svc.toggle_label(issue_key.upper(), label, bool(body.get("add", True)))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

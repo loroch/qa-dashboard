@@ -381,6 +381,49 @@ function ParentCell({ bugKey, parentKey, parentType, parentSummary, saveState, o
   )
 }
 
+/* ── PrioritizeCheckbox ──────────────────────────────────── */
+const PRIORITIZED_LABEL = 'Prioritized'
+
+function PrioritizeCheckbox({ bugKey, checked, onSave }) {
+  const [busy, setBusy] = useState(false)
+  const [local, setLocal] = useState(checked)
+
+  useEffect(() => setLocal(checked), [checked])
+
+  const toggle = async () => {
+    const next = !local
+    setLocal(next)
+    setBusy(true)
+    try {
+      await fetch(`/api/bug-triage/${bugKey}/label`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: PRIORITIZED_LABEL, add: next }),
+      })
+      onSave && onSave()
+    } catch {
+      setLocal(!next)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <button
+      onClick={toggle}
+      disabled={busy}
+      title={local ? 'Prioritized — click to remove' : 'Mark as Prioritized'}
+      className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors mx-auto
+        ${local
+          ? 'bg-amber-400 border-amber-500 text-white'
+          : 'border-slate-300 hover:border-amber-400 bg-white'}
+        ${busy ? 'opacity-50 cursor-wait' : 'cursor-pointer'}`}
+    >
+      {local && <span className="text-[11px] leading-none">★</span>}
+    </button>
+  )
+}
+
 /* ── BugRow ──────────────────────────────────────────────── */
 function BugRow({ bug, meta, saveState, onSave }) {
   const versionOptions  = meta.versions.map(v => ({ value: v.name, label: v.name }))
@@ -389,8 +432,15 @@ function BugRow({ bug, meta, saveState, onSave }) {
   const assigneeOptions = meta.assignees.map(a => ({ value: a.id, label: a.name }))
   const currentSprintVal = bug.sprint_id ? String(bug.sprint_id) : ''
 
+  const isPrioritized = (bug.labels || []).includes('Prioritized')
+
   return (
     <tr className="border-b border-slate-100 hover:bg-slate-50 transition-colors">
+      {/* Prioritize */}
+      <td className="px-2 py-2 text-center w-8">
+        <PrioritizeCheckbox bugKey={bug.key} checked={isPrioritized} onSave={onSave} />
+      </td>
+
       {/* Key */}
       <td className="px-3 py-2 whitespace-nowrap">
         <a href={bug.url} target="_blank" rel="noreferrer" className="font-mono text-xs text-indigo-600 hover:underline">
@@ -667,6 +717,7 @@ function TodoBugsPanel({ query, localBugs: localBugsProp, meta, saveState, onSav
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-red-700 text-white text-xs font-semibold">
+                  <th className="px-2 py-2.5 text-center whitespace-nowrap" title="Mark as Prioritized — adds 'Prioritized' label in Jira">⭐</th>
                   <Th label="Bug #"       field="key" />
                   <Th label="Description" field="summary" />
                   <Th label="Parent"      field="parent_key" />
@@ -680,7 +731,7 @@ function TodoBugsPanel({ query, localBugs: localBugsProp, meta, saveState, onSav
               </thead>
               <tbody>
                 {filtered.length === 0 && (
-                  <tr><td colSpan={9} className="text-center py-8 text-slate-400 text-sm">No bugs match.</td></tr>
+                  <tr><td colSpan={10} className="text-center py-8 text-slate-400 text-sm">No bugs match.</td></tr>
                 )}
                 {filtered.map(bug => {
                   const missingInfo = !bug.parent_key || !bug.fix_versions?.length || !bug.assignee
@@ -689,8 +740,13 @@ function TodoBugsPanel({ query, localBugs: localBugsProp, meta, saveState, onSav
                     : 'border-b border-slate-100 hover:bg-slate-50 transition-colors'
                   const days = Math.floor((Date.now() - new Date(bug.created)) / 86400000)
                   const ageCls = days > 30 ? 'text-red-600 font-bold' : days > 14 ? 'text-orange-500 font-semibold' : days > 7 ? 'text-amber-500' : 'text-slate-500'
+                  const isPrioritized = (bug.labels || []).includes('Prioritized')
                   return (
                     <tr key={bug.key} className={rowCls}>
+                      {/* Prioritize checkbox */}
+                      <td className="px-2 py-2 text-center w-8">
+                        <PrioritizeCheckbox bugKey={bug.key} checked={isPrioritized} onSave={onSave} />
+                      </td>
                       {/* Bug # */}
                       <td className="px-3 py-2 whitespace-nowrap">
                         <a href={bug.url} target="_blank" rel="noreferrer" className="font-mono text-xs text-indigo-600 hover:underline font-medium">
@@ -1097,6 +1153,8 @@ export default function BugTriagePage() {
   const [mode,            setMode]           = useState('epic')
   const [selectedEpics,   setSelectedEpics]  = useState([])
   const [selectedVersion, setSelectedVersion] = useState('')
+  const [comboVersion,    setComboVersion]   = useState('')
+  const [comboEpics,      setComboEpics]     = useState([])
   const [days,            setDays]           = useState(14)
   const [daysInput,       setDaysInput]      = useState('14')
   const [creators,        setCreators]       = useState([])
@@ -1114,6 +1172,7 @@ export default function BugTriagePage() {
   const [activeStatuses,  setActiveStatuses] = useState(new Set())
   const [labelFilter,     setLabelFilter]    = useState(new Set())
   const [priorityFilter,  setPriorityFilter] = useState('')
+  const [reporterFilter,  setReporterFilter] = useState('')
   const [searchText,      setSearchText]     = useState('')
   const [sortField,       setSortField]      = useState('created')
   const [sortDir,         setSortDir]        = useState('desc')
@@ -1130,18 +1189,21 @@ export default function BugTriagePage() {
 
   /* ── bug query */
   const epicParam  = mode === 'epic' ? selectedEpics.map(e => e.key).join(',') : ''
+  const comboEpicParam = comboEpics.map(e => e.key).join(',')
   const bugEnabled =
     mode === 'epic'    ? selectedEpics.length > 0 :
     mode === 'version' ? !!selectedVersion :
+    mode === 'combo'   ? !!comboVersion && comboEpics.length > 0 :
     true  // date mode always enabled
 
   const bugQuery = useQuery({
-    queryKey: ['triage-bugs', mode, epicParam, selectedVersion, days, creators.join(',')],
+    queryKey: ['triage-bugs', mode, epicParam, selectedVersion, comboVersion, comboEpicParam, days, creators.join(',')],
     queryFn: ({ signal }) => {
       let params = {}
-      if (mode === 'epic')    params = { epic_keys: epicParam }
+      if (mode === 'epic')         params = { epic_keys: epicParam }
       else if (mode === 'version') params = { fix_version: selectedVersion }
-      else params = { days, creators: creators.join(',') || undefined }
+      else if (mode === 'combo')   params = { fix_version: comboVersion, epic_keys: comboEpicParam }
+      else                         params = { days, creators: creators.join(',') || undefined }
       return axios.get(`${API}/bugs`, { params, signal }).then(r => r.data.bugs)
     },
     enabled: bugEnabled && mode !== 'todo' && mode !== 'misassigned',
@@ -1168,6 +1230,7 @@ export default function BugTriagePage() {
       setActiveStatuses(new Set())
       setLabelFilter(new Set())
       setPriorityFilter('')
+      setReporterFilter('')
     }
   }, [bugQuery.data])
 
@@ -1281,13 +1344,14 @@ export default function BugTriagePage() {
   const highCritical  = useMemo(() => (localBugs || []).filter(b => ['Highest', 'High'].includes(b.priority)).length, [localBugs])
   const PRIORITY_ORDER = { Highest: 1, High: 2, Medium: 3, Low: 4, Lowest: 5 }
 
-  const isFiltered    = activeStatuses.size > 0 || labelFilter.size > 0 || !!priorityFilter || !!searchText.trim()
+  const isFiltered    = activeStatuses.size > 0 || labelFilter.size > 0 || !!priorityFilter || !!reporterFilter || !!searchText.trim()
 
   const filteredBugs = useMemo(() => {
     let list = localBugs || []
     if (activeStatuses.size > 0) list = list.filter(b => activeStatuses.has(b.status))
     if (labelFilter.size > 0)    list = list.filter(b => (b.labels || []).some(l => labelFilter.has(l)))
     if (priorityFilter)          list = list.filter(b => b.priority === priorityFilter)
+    if (reporterFilter)          list = list.filter(b => b.reporter === reporterFilter)
     if (searchText.trim()) {
       const q = searchText.trim().toLowerCase()
       list = list.filter(b =>
@@ -1298,7 +1362,7 @@ export default function BugTriagePage() {
       )
     }
     return list
-  }, [localBugs, activeStatuses, labelFilter, priorityFilter, searchText])
+  }, [localBugs, activeStatuses, labelFilter, priorityFilter, reporterFilter, searchText])
 
   const displayBugs = useMemo(() => {
     const sorted = [...filteredBugs].sort((a, b) => {
@@ -1412,6 +1476,13 @@ export default function BugTriagePage() {
             By Fix Version
           </button>
           <button
+            onClick={() => setMode('combo')}
+            className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${mode === 'combo' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+          >
+            <Tag className="h-3.5 w-3.5" />
+            Version + Epic
+          </button>
+          <button
             onClick={() => setMode('date')}
             className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${mode === 'date' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
           >
@@ -1443,6 +1514,39 @@ export default function BugTriagePage() {
             onAdd={e => setSelectedEpics(prev => prev.find(x => x.key === e.key) ? prev : [...prev, e])}
             onRemove={k => setSelectedEpics(prev => prev.filter(e => e.key !== k))}
           />
+        ) : mode === 'combo' ? (
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <label className="text-sm font-medium text-slate-700 shrink-0">Fix Version</label>
+              {metaQuery.isLoading ? (
+                <span className="text-sm text-slate-400 flex items-center gap-1.5">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading versions…
+                </span>
+              ) : (
+                <select
+                  className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300 min-w-[280px] bg-white"
+                  value={comboVersion}
+                  onChange={e => setComboVersion(e.target.value)}
+                >
+                  <option value="">— Select a version —</option>
+                  {(meta.versions || []).map(v => (
+                    <option key={v.id} value={v.name}>{v.name}{v.released ? ' (released)' : ''}</option>
+                  ))}
+                </select>
+              )}
+              {comboVersion && <span className="text-xs text-slate-400">then filter by epic:</span>}
+            </div>
+            {comboVersion && (
+              <EpicSearch
+                selectedEpics={comboEpics}
+                onAdd={e => setComboEpics(prev => prev.find(x => x.key === e.key) ? prev : [...prev, e])}
+                onRemove={k => setComboEpics(prev => prev.filter(e => e.key !== k))}
+              />
+            )}
+            {comboVersion && comboEpics.length === 0 && (
+              <p className="text-xs text-amber-600">Select at least one epic to filter within this version.</p>
+            )}
+          </div>
         ) : mode === 'version' ? (
           <div className="flex items-center gap-3">
             <label className="text-sm font-medium text-slate-700 shrink-0">Fix Version</label>
@@ -1660,15 +1764,35 @@ export default function BugTriagePage() {
             {/* By Reporter */}
             {byReporter.length > 0 && (
               <div className="card">
-                <h3 className="text-sm font-semibold text-gray-700 mb-3">By Reporter</h3>
-                <div className="flex flex-wrap gap-3">
-                  {byReporter.map(({ reporter, count }) => (
-                    <div key={reporter} className="bg-red-50 border border-red-100 rounded-lg px-4 py-3 text-center min-w-[90px]">
-                      <p className="text-2xl font-bold text-red-600">{count}</p>
-                      <p className="text-xs text-gray-600 mt-1">{reporter}</p>
-                    </div>
-                  ))}
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-sm font-semibold text-gray-700">By Reporter</h3>
+                  {reporterFilter && (
+                    <button onClick={() => setReporterFilter('')} className="text-xs text-indigo-600 hover:underline">Clear filter</button>
+                  )}
                 </div>
+                <div className="flex flex-wrap gap-3">
+                  {byReporter.map(({ reporter, count }) => {
+                    const isActive = reporterFilter === reporter
+                    return (
+                      <button
+                        key={reporter}
+                        onClick={() => setReporterFilter(isActive ? '' : reporter)}
+                        className={`rounded-lg px-4 py-3 text-center min-w-[90px] transition-all border ${
+                          isActive
+                            ? 'bg-indigo-600 border-indigo-600 shadow-md ring-2 ring-indigo-300'
+                            : 'bg-red-50 border-red-100 hover:bg-red-100 hover:border-red-300'
+                        }`}
+                        title={isActive ? `Click to remove filter` : `Click to filter by ${reporter}`}
+                      >
+                        <p className={`text-2xl font-bold ${isActive ? 'text-white' : 'text-red-600'}`}>{count}</p>
+                        <p className={`text-xs mt-1 ${isActive ? 'text-indigo-100' : 'text-gray-600'}`}>{reporter}</p>
+                      </button>
+                    )
+                  })}
+                </div>
+                {reporterFilter && (
+                  <p className="text-xs text-indigo-600 mt-2">Showing bugs by <b>{reporterFilter}</b> — click again to clear</p>
+                )}
               </div>
             )}
 
@@ -1761,6 +1885,7 @@ export default function BugTriagePage() {
                   <table className="w-full text-sm border-collapse">
                     <thead>
                       <tr className="bg-slate-700 text-white text-xs font-semibold">
+                        <th className="px-2 py-2.5 text-center whitespace-nowrap" title="Mark as Prioritized — adds 'Prioritized' label in Jira">⭐</th>
                         <Th label="Key"         field="key" />
                         <Th label="Summary"     field="summary" />
                         <th className="px-2 py-2.5 text-left whitespace-nowrap">Labels</th>

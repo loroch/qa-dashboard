@@ -6,7 +6,7 @@ import { BASE_URL } from '../services/api'
 import {
   LayoutDashboard, ListChecks, ShieldAlert, FlaskConical, Server, PlayCircle, Sparkles, MessageSquare, Bell,
   Settings, Loader2, CheckCircle2, XCircle, AlertTriangle, Info, GitMerge, ExternalLink, X, Search, Play,
-  Wand2, Copy, RefreshCw, Rocket, CircleDot, Palette,
+  Wand2, Copy, RefreshCw, Rocket, CircleDot, Palette, Send,
   ChevronDown, ChevronRight, Plus, Trash2, ClipboardList, BookOpen,
 } from 'lucide-react'
 
@@ -88,7 +88,19 @@ function Table({ columns, rows, max = 520, onRow }) {
     <div className="overflow-auto border border-gray-200 dark:border-slate-700 rounded" style={{ maxHeight: max }}>
       <table className="text-xs w-full">
         <thead className="bg-gray-50 dark:bg-slate-800 sticky top-0 z-10">
-          <tr>{columns.map(c => <th key={c} className="text-left px-2 py-1.5 font-medium whitespace-nowrap">{c}</th>)}</tr>
+          <tr>{columns.map((c, i) => {
+            const label = typeof c === 'string' ? c : c.label
+            const tip   = typeof c === 'string' ? null : c.tip
+            return (
+              <th key={i} className="text-left px-2 py-1.5 font-medium whitespace-nowrap">
+                {tip
+                  ? <span title={tip} className="cursor-help inline-flex items-center gap-0.5">
+                      {label}<sup className="text-gray-400 text-[9px]">?</sup>
+                    </span>
+                  : label}
+              </th>
+            )
+          })}</tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
@@ -323,6 +335,266 @@ export default function NextGenHubPage() {
   )
 }
 
+// ---------------------------------------------------------------- slack send
+
+function parseSlackLink(link) {
+  if (!link) return null
+  const m = link.match(/\/archives\/([A-Z0-9]+)\/p(\d+)/)
+  if (!m) return null
+  const ts = m[2]
+  return { channelId: m[1], threadTs: ts.slice(0, -6) + '.' + ts.slice(-6) }
+}
+
+function SlackSendModal({ title, context, threadInfo, onClose }) {
+  const [channelId, setChannelId] = useState(threadInfo?.channelId || '')
+  const [mention, setMention] = useState({ id: '', name: '' })
+  const [memberSearch, setMemberSearch] = useState('')
+  const [message, setMessage] = useState('')
+  const [sent, setSent] = useState(false)
+
+  const channels = useQuery({ queryKey: ['ng-slack-channels'], queryFn: () => get('/slack/channels'), staleTime: 300000 })
+  const members  = useQuery({ queryKey: ['ng-slack-members'],  queryFn: () => get('/slack/members'),  staleTime: 300000 })
+
+  const channelName = threadInfo?.channelName
+    || (channels.data?.channels || []).find(c => c.id === channelId)?.name || ''
+
+  const compose = useMutation({
+    mutationFn: () => post('/slack/compose', { context, channel: channelName, mention: mention.name }),
+    onSuccess: d => {
+      let msg = d.message || ''
+      if (mention.id && !msg.includes(`<@${mention.id}>`)) msg = `<@${mention.id}> ${msg}`
+      setMessage(msg)
+    },
+  })
+
+  const send = useMutation({
+    mutationFn: () => threadInfo
+      ? post('/slack/reply', { channel_id: threadInfo.channelId, thread_ts: threadInfo.threadTs, text: message })
+      : post('/slack/send', { channel_id: channelId, text: message }),
+    onSuccess: () => setSent(true),
+  })
+
+  const filtered = (members.data?.members || [])
+    .filter(m => !memberSearch || m.name.toLowerCase().includes(memberSearch.toLowerCase()))
+    .slice(0, 8)
+  const showDropdown = memberSearch.length > 0 && !mention.id
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
+      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-lg mx-4 p-5 space-y-4"
+           onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold text-sm flex items-center gap-2">
+            <Send className="h-4 w-4 text-indigo-500" />Send to Slack
+          </h3>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 dark:hover:text-slate-200"><X className="h-4 w-4" /></button>
+        </div>
+
+        {title && <p className="text-xs text-gray-500 dark:text-slate-400 bg-gray-50 dark:bg-slate-700 rounded p-2 italic">{title}</p>}
+
+        {threadInfo ? (
+          <p className="text-xs text-gray-500">Replying in <b>#{threadInfo.channelName}</b></p>
+        ) : (
+          <div>
+            <label className="block text-xs font-medium text-gray-600 dark:text-slate-300 mb-1">Channel</label>
+            <select value={channelId} onChange={e => setChannelId(e.target.value)}
+                    className="w-full text-sm border rounded px-2 py-1.5 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-200">
+              <option value="">— select channel —</option>
+              {(channels.data?.channels || []).map(c => (
+                <option key={c.id} value={c.id}>#{c.name}{c.private ? ' 🔒' : ''}</option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div className="relative">
+          <label className="block text-xs font-medium text-gray-600 dark:text-slate-300 mb-1">Mention (optional)</label>
+          {mention.id ? (
+            <div className="flex items-center gap-2 text-sm border rounded px-2 py-1.5 dark:border-slate-600 bg-indigo-50 dark:bg-indigo-900/30">
+              <span className="text-indigo-700 dark:text-indigo-300">@{mention.name}</span>
+              <button className="ml-auto text-gray-400 hover:text-gray-600" onClick={() => { setMention({ id: '', name: '' }); setMemberSearch('') }}>
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ) : (
+            <input value={memberSearch} onChange={e => setMemberSearch(e.target.value)}
+                   placeholder="Search team member…"
+                   className="w-full text-sm border rounded px-2 py-1.5 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-200" />
+          )}
+          {showDropdown && (
+            <div className="absolute z-10 w-full border border-gray-200 dark:border-slate-600 rounded-b bg-white dark:bg-slate-800 shadow-lg max-h-36 overflow-auto">
+              {filtered.map(m => (
+                <button key={m.id} onClick={() => { setMention(m); setMemberSearch('') }}
+                        className="w-full text-left text-sm px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-slate-700">
+                  {m.name}
+                </button>
+              ))}
+              {!filtered.length && <p className="text-xs text-gray-400 p-2">No match</p>}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Message</label>
+            <button className="text-xs flex items-center gap-1 text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                    disabled={compose.isPending} onClick={() => compose.mutate()}>
+              {compose.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
+              AI Draft
+            </button>
+          </div>
+          <ErrorBox error={compose.error} />
+          <textarea value={message} onChange={e => setMessage(e.target.value)} rows={5}
+                    placeholder="Type a message, or click AI Draft to generate one…"
+                    className="w-full text-sm border rounded px-2 py-1.5 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-200 resize-none" />
+        </div>
+
+        <ErrorBox error={send.error} />
+
+        {sent ? (
+          <div className="flex items-center gap-2 text-green-600 dark:text-green-400 text-sm">
+            <CheckCircle2 className="h-4 w-4" />Message sent successfully!
+            <button className="ml-auto text-xs btn-secondary" onClick={onClose}>Close</button>
+          </div>
+        ) : (
+          <div className="flex justify-end gap-2">
+            <button className="btn-secondary text-xs" onClick={onClose}>Cancel</button>
+            <button className="btn-primary text-xs flex items-center gap-1"
+                    disabled={send.isPending || (!threadInfo && !channelId) || !message.trim()}
+                    onClick={() => send.mutate()}>
+              {send.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+              {threadInfo ? 'Reply in thread' : 'Send'}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function SendToSlack({ context, title, threadInfo, className = '' }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button onClick={e => { e.stopPropagation(); setOpen(true) }}
+              className={`text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors ${className}`}
+              title="Send to Slack">
+        <Send className="h-3.5 w-3.5" />
+      </button>
+      {open && <SlackSendModal title={title} context={context} threadInfo={threadInfo} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- jira comment
+
+function JiraCommentModal({ issueKey, summary, context, onClose }) {
+  const [comment, setComment] = useState('')
+  const [posted, setPosted] = useState(false)
+
+  const compose = useMutation({
+    mutationFn: () => post('/jira/compose', { key: issueKey, context }),
+    onSuccess: d => setComment(d.comment || ''),
+  })
+  const send = useMutation({
+    mutationFn: () => post('/jira/comment', { key: issueKey, text: comment }),
+    onSuccess: () => setPosted(true),
+  })
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
+      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-lg mx-4 p-5 space-y-4"
+           onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold text-sm flex items-center gap-2">
+            <ClipboardList className="h-4 w-4 text-blue-500" />Add Jira Comment — <span className="text-blue-600 dark:text-blue-400">{issueKey}</span>
+          </h3>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 dark:hover:text-slate-200"><X className="h-4 w-4" /></button>
+        </div>
+
+        {summary && <p className="text-xs text-gray-500 dark:text-slate-400 bg-gray-50 dark:bg-slate-700 rounded p-2 italic line-clamp-2">{summary}</p>}
+
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-xs font-medium text-gray-600 dark:text-slate-300">Comment</label>
+            <button className="text-xs flex items-center gap-1 text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                    disabled={compose.isPending} onClick={() => compose.mutate()}>
+              {compose.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
+              AI Draft
+            </button>
+          </div>
+          <ErrorBox error={compose.error} />
+          <textarea value={comment} onChange={e => setComment(e.target.value)} rows={6}
+                    placeholder={`Write a comment for ${issueKey}, or click AI Draft…`}
+                    className="w-full text-sm border rounded px-2 py-1.5 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-200 resize-none" />
+        </div>
+
+        <ErrorBox error={send.error} />
+
+        {posted ? (
+          <div className="flex items-center gap-2 text-green-600 dark:text-green-400 text-sm">
+            <CheckCircle2 className="h-4 w-4" />Comment posted to {issueKey}!
+            <button className="ml-auto text-xs btn-secondary" onClick={onClose}>Close</button>
+          </div>
+        ) : (
+          <div className="flex justify-end gap-2">
+            <button className="btn-secondary text-xs" onClick={onClose}>Cancel</button>
+            <button className="btn-primary text-xs flex items-center gap-1"
+                    disabled={send.isPending || !comment.trim()}
+                    onClick={() => send.mutate()}>
+              {send.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <ClipboardList className="h-3 w-3" />}
+              Post to Jira
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function AddToJira({ issueKey, summary, context, className = '' }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button onClick={e => { e.stopPropagation(); setOpen(true) }}
+              className={`text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors ${className}`}
+              title="Add Jira comment">
+        <ClipboardList className="h-3.5 w-3.5" />
+      </button>
+      {open && <JiraCommentModal issueKey={issueKey} summary={summary} context={context} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- qa readiness
+
+function qaReadiness(i) {
+  // Epics and product tasks aggregate child work — no direct code/test expectation
+  if (['Epic', 'ProductTask'].includes(i.type)) {
+    return { level: 'gray', label: 'N/A', tip: 'Epic / ProductTask: readiness is tracked on child tickets' }
+  }
+  // Completed tickets are exempt
+  if (i.category === 'done') {
+    return { level: 'green', label: 'Done', tip: 'Jira status is Done' }
+  }
+  // No code merged yet
+  if (!i.code_state || i.code_state === 'none') {
+    return { level: 'red', label: 'No merge', tip: 'No code merged to main yet' }
+  }
+  // Code exists but no test files in the same MRs
+  const noTests = !i.test_files || Number(i.test_files) === 0
+  const hasNoTestGap = (i.gaps || []).includes('No test changes')
+  if (noTests || hasNoTestGap) {
+    return { level: 'red', label: 'No tests', tip: 'Code merged but no test file changes found in associated MRs' }
+  }
+  // Has code + tests — check deployment and validation
+  const deployed  = ['deployed', 'partly deployed'].includes(i.code_state)
+  const validated = i.validation?.status === 'passed'
+  if (!deployed)  return { level: 'amber', label: 'Not deployed',  tip: 'Code merged but not yet deployed to env' }
+  if (!validated) return { level: 'amber', label: 'Not validated', tip: 'Deployed but no passing Playwright Lab run' }
+  return { level: 'green', label: 'Ready', tip: 'Code merged · tests exist · deployed · validated' }
+}
+
 // ---------------------------------------------------------------- overview
 
 function EnvStrip({ env, repo }) {
@@ -371,15 +643,22 @@ function Overview({ snap, openIssue, goTab }) {
         <Card title="Recommendations" icon={AlertTriangle}>
           <ul className="space-y-2">
             {snap.recommendations.map((r, i) => (
-              <li key={i} className="flex gap-2 text-sm"><Pill tone={levelTone(r.level)}>{r.area}</Pill><span>{r.text}</span></li>
+              <li key={i} className="flex gap-2 text-sm items-start">
+                <Pill tone={levelTone(r.level)}>{r.area}</Pill>
+                <span className="flex-1">{r.text}</span>
+                <SendToSlack context={`K1-NG QA recommendation — area: ${r.area}, level: ${r.level}\n${r.text}`} title={`Recommendation: ${r.area}`} className="shrink-0 mt-0.5" />
+              </li>
             ))}
             {!snap.recommendations.length && <li className="text-sm text-gray-500">Nothing flagged.</li>}
           </ul>
         </Card>
         <Card title="AI QA briefing" icon={Sparkles} right={
-          <button className="btn-secondary text-xs flex items-center gap-1" disabled={brief.isPending} onClick={() => brief.mutate()}>
-            {brief.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}{b ? 'Regenerate' : 'Generate'}
-          </button>}>
+          <span className="flex items-center gap-2">
+            {b && <SendToSlack context={`K1-NG AI QA Briefing:\n${b.headline}\n\n${b.status}\n\nTop risks: ${(b.risks || []).map(r => r.title + ' — ' + r.evidence).join('; ')}`} title="AI QA Briefing" />}
+            <button className="btn-secondary text-xs flex items-center gap-1" disabled={brief.isPending} onClick={() => brief.mutate()}>
+              {brief.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}{b ? 'Regenerate' : 'Generate'}
+            </button>
+          </span>}>
           <ErrorBox error={brief.error} />
           {!b && !brief.isPending && <p className="text-sm text-gray-500">Claude reads the whole snapshot and writes the QA status, the top risks with evidence and next steps for manual and automation testers.</p>}
           {brief.isPending && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />Analysing the snapshot…</p>}
@@ -405,9 +684,12 @@ function Overview({ snap, openIssue, goTab }) {
 
       <div className="grid xl:grid-cols-2 gap-4">
         <Card title="QA risk by domain" icon={ShieldAlert} right={<button className="text-xs text-brand-600 hover:underline" onClick={() => goTab('domains')}>All domains</button>}>
-          <Table columns={['Domain', 'Risk', 'Open bugs', 'Merges 14d', 'Why']}
+          <Table columns={['Domain', 'Risk', 'Open bugs', 'Merges 14d', 'Why', '']}
                  rows={snap.domains.slice(0, 7).map(d => [d.domain, <RiskBar value={d.risk} level={d.risk_level} />, d.open_bugs, d.changes_14d,
-                   <span className="text-gray-600 dark:text-slate-400">{d.reasons.slice(0, 2).join('; ') || '—'}</span>])} />
+                   <span className="text-gray-600 dark:text-slate-400">{d.reasons.slice(0, 2).join('; ') || '—'}</span>,
+                   <SendToSlack
+                     context={`K1-NG domain QA data — domain: ${d.domain}, risk: ${d.risk_level} (score ${d.risk}), open bugs: ${d.open_bugs}, merges in 14 days: ${d.changes_14d}. Reasons: ${d.reasons.join('; ')}`}
+                     title={`Domain: ${d.domain}`} />])} />
         </Card>
         <Card title="Latest merges to main" icon={GitMerge}>
           <MergeList changes={snap.recent_changes} limit={30} onIssue={openIssue} />
@@ -421,6 +703,178 @@ function Overview({ snap, openIssue, goTab }) {
 
 const GAP_FILTERS = ['Merged, not deployed', 'Deployed, not validated in env', 'Code merged, Jira not Done', 'No test changes', 'Done in Jira, no code found']
 
+function RunEpicButton({ epicKey, testsCount, onRunCreated }) {
+  const [state, setState] = useState('idle') // idle | running | done | error
+  const [runId, setRunId] = useState(null)
+  const [err, setErr]     = useState('')
+
+  const run = async () => {
+    if (!testsCount) return
+    setState('running')
+    setErr('')
+    try {
+      const res = await fetch(`/api/nextgen/lab/runs/epic/${epicKey}`, { method: 'POST' })
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}))
+        throw new Error(j.detail || res.statusText)
+      }
+      const data = await res.json()
+      setRunId(data.id)
+      setState('done')
+      onRunCreated && onRunCreated(data)
+    } catch (e) {
+      setErr(e.message)
+      setState('error')
+    }
+  }
+
+  if (!testsCount) return <span className="text-gray-300 dark:text-slate-600 text-xs" title="No child tickets with tests">▶</span>
+
+  if (state === 'idle')
+    return (
+      <button onClick={e => { e.stopPropagation(); run() }}
+              title={`Run all tests for ${epicKey} (${testsCount} children with tests)`}
+              className="text-brand-600 hover:text-brand-800 text-xs font-medium flex items-center gap-0.5 whitespace-nowrap">
+        ▶ Run
+      </button>
+    )
+  if (state === 'running')
+    return <span className="text-xs text-gray-500 animate-pulse">Generating…</span>
+  if (state === 'done')
+    return (
+      <a href={`#lab-run-${runId}`} onClick={e => e.stopPropagation()}
+         className="text-green-600 text-xs font-medium whitespace-nowrap" title="Lab run created — view in Playwright Lab tab">
+        ✓ Run #{runId}
+      </a>
+    )
+  return <span className="text-red-500 text-xs" title={err}>⚠ Failed</span>
+}
+
+function epicQaReadiness(e) {
+  if (e.children === 0) return { level: 'gray', label: 'N/A', tip: 'No child tickets' }
+  if (e.category === 'done') return { level: 'green', label: 'Done', tip: 'Epic is Done in Jira' }
+  if (e.with_code === 0) return { level: 'red', label: 'No merge', tip: `0/${e.children} children have merged code` }
+  if (e.tests === 0) return { level: 'red', label: 'No tests', tip: `0/${e.children} children have test file changes` }
+  if (e.deployed === 0) return { level: 'amber', label: 'Not deployed', tip: `${e.with_code}/${e.children} with code but 0 deployed` }
+  if (e.validated === 0) return { level: 'amber', label: 'Not validated', tip: `${e.deployed}/${e.children} deployed but 0 passed Playwright` }
+  const allReady = e.deployed >= e.with_code && e.validated >= e.deployed
+  return allReady
+    ? { level: 'green', label: 'Ready', tip: `All merged children deployed & validated` }
+    : { level: 'amber', label: 'Partial', tip: `${e.validated}/${e.children} validated, ${e.deployed}/${e.children} deployed` }
+}
+
+function EpicsCard({ snap, jiraBase, openIssue }) {
+  const [eq, setEq] = useState('')
+  const [eDom, setEDom] = useState('')
+  const [eProg, setEProg] = useState('')
+  const [eBugs, setEBugs] = useState('')
+  const [eSort, setESort] = useState('children')
+  const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
+  const domains = useMemo(() => [...new Set(snap.epics.map(e => e.domain).filter(Boolean))].sort(), [snap])
+
+  const filtered = useMemo(() => {
+    const t = eq.trim().toLowerCase()
+    return snap.epics.filter(e => {
+      if (t && !e.key.toLowerCase().includes(t) && !(e.summary || '').toLowerCase().includes(t)) return false
+      if (eDom && e.domain !== eDom) return false
+      if (eBugs === 'has' && !(e.open_bugs > 0)) return false
+      if (eBugs === 'none' && e.open_bugs > 0) return false
+      if (eProg === '100' && e.done < e.children) return false
+      if (eProg === 'partial' && (e.done === 0 || e.done >= e.children)) return false
+      if (eProg === '0' && e.done > 0) return false
+      return true
+    }).slice().sort((a, b) => {
+      if (eSort === 'children') return b.children - a.children
+      if (eSort === 'bugs') return b.open_bugs - a.open_bugs
+      if (eSort === 'code') return b.with_code - a.with_code
+      if (eSort === 'progress') return (b.done / (b.children || 1)) - (a.done / (a.children || 1))
+      return 0
+    })
+  }, [snap, eq, eDom, eProg, eBugs, eSort])
+
+  const anyFilter = eq || eDom || eProg || eBugs
+
+  return (
+    <Card title={`Epics (${filtered.length}${filtered.length !== snap.epics.length ? ` of ${snap.epics.length}` : ''})`} icon={ListChecks}>
+      <div className="flex flex-wrap gap-2 mb-3 items-center">
+        <div className="relative">
+          <Search className="h-3.5 w-3.5 absolute left-2 top-1.5 text-gray-400" />
+          <input value={eq} onChange={e => setEq(e.target.value)} placeholder="key or words"
+                 className={`${sel} pl-7 w-44`} />
+        </div>
+        <select className={sel} value={eDom} onChange={e => setEDom(e.target.value)}>
+          <option value="">All domains</option>{domains.map(d => <option key={d}>{d}</option>)}
+        </select>
+        <select className={sel} value={eProg} onChange={e => setEProg(e.target.value)}>
+          <option value="">Any progress</option>
+          <option value="100">100% done</option>
+          <option value="partial">Partial</option>
+          <option value="0">Not started</option>
+        </select>
+        <select className={sel} value={eBugs} onChange={e => setEBugs(e.target.value)}>
+          <option value="">Any open bugs</option>
+          <option value="has">Has open bugs</option>
+          <option value="none">No open bugs</option>
+        </select>
+        <select className={sel} value={eSort} onChange={e => setESort(e.target.value)}>
+          <option value="children">Sort: most children</option>
+          <option value="bugs">Sort: most open bugs</option>
+          <option value="code">Sort: most with code</option>
+          <option value="progress">Sort: progress</option>
+        </select>
+        {anyFilter && (
+          <button className="text-xs text-gray-400 hover:text-red-500 underline"
+                  onClick={() => { setEq(''); setEDom(''); setEProg(''); setEBugs('') }}>
+            Clear
+          </button>
+        )}
+      </div>
+      <Table max={480} onRow={(i) => openIssue(filtered[i].key)}
+             columns={[
+               'Epic', 'Summary', 'Domain',
+               { label: 'Children', tip: 'Total child tickets (Stories, Tasks, Bugs) linked to this Epic' },
+               { label: 'Progress',  tip: 'Jira completion — green = Done, blue = In progress, gray = To do' },
+               { label: 'Code',      tip: 'Children with at least one MR merged to main. Example: 69/85 means 69 of the 85 child tickets have merged code.' },
+               { label: 'Tests',     tip: 'Children whose MRs included test file changes. A child counts only if its linked merge request touched a test file.' },
+               { label: 'Validated', tip: 'Children with a passing Playwright Lab run on the target environment.' },
+               { label: 'QA',        tip: 'Overall Epic readiness: No merge → No tests → Not deployed → Not validated → Partial → Ready' },
+               { label: 'Open bugs', tip: 'Bug tickets linked to this Epic that are not yet Done' },
+               { label: 'Run tests', tip: 'Generate a combined Playwright validation script for all children of this Epic that have test file changes, then start a Lab run' },
+               '',
+             ]}
+             rows={filtered.map(e => {
+               const qa = epicQaReadiness(e)
+               const tone = qa.level === 'green' ? 'green' : qa.level === 'amber' ? 'amber' : qa.level === 'red' ? 'red' : 'default'
+               const ctx = `Epic ${e.key}: ${e.summary}\nDomain: ${e.domain} | Children: ${e.children} | Done: ${e.done}\nCode: ${e.with_code}/${e.children} | Tests: ${e.tests ?? 0}/${e.children} | Validated: ${e.validated ?? 0}/${e.children}\nOpen bugs: ${e.open_bugs} | QA readiness: ${qa.label} (${qa.tip})`
+               return [
+                 <JiraLink k={e.key} base={jiraBase} />,
+                 <span className="line-clamp-2">{e.summary}</span>,
+                 e.domain, e.children,
+                 <ProgressBar done={e.done} progress={0} todo={e.children - e.done} />,
+                 e.with_code > 0
+                   ? <Pill tone={e.with_code === e.children ? 'green' : 'amber'}>{e.with_code}/{e.children}</Pill>
+                   : <Pill tone="red">0/{e.children}</Pill>,
+                 (e.tests ?? '—') !== '—'
+                   ? (e.tests > 0 ? <Pill tone={e.tests === e.children ? 'green' : 'amber'}>{e.tests}/{e.children}</Pill>
+                                  : <Pill tone="red">0/{e.children}</Pill>)
+                   : '—',
+                 (e.validated ?? '—') !== '—'
+                   ? (e.validated > 0 ? <Pill tone={e.validated === e.children ? 'green' : 'amber'}>{e.validated}/{e.children}</Pill>
+                                      : <Pill tone="red">0/{e.children}</Pill>)
+                   : '—',
+                 <span title={qa.tip}><Pill tone={tone}>{qa.label}</Pill></span>,
+                 e.open_bugs ? <Pill tone="red">{e.open_bugs}</Pill> : 0,
+                 <RunEpicButton epicKey={e.key} testsCount={e.tests ?? 0} />,
+                 <span className="flex gap-1.5">
+                   <SendToSlack context={ctx} title={`${e.key}: ${e.summary.slice(0, 60)}`} />
+                   <AddToJira issueKey={e.key} summary={e.summary} context={ctx} />
+                 </span>,
+               ]
+             })} />
+    </Card>
+  )
+}
+
 function Trace({ snap, jiraBase, openIssue }) {
   const [q, setQ] = useState('')
   const [type, setType] = useState('')
@@ -429,20 +883,51 @@ function Trace({ snap, jiraBase, openIssue }) {
   const [dom, setDom] = useState('')
   const [gap, setGap] = useState('')
   const [version, setVersion] = useState('')
+  const [qaFilter, setQaFilter] = useState('')
+  const [testsFilter, setTestsFilter] = useState('')
+  const [validatedFilter, setValidatedFilter] = useState('')
+  const [mergesFilter, setMergesFilter] = useState('')
   const [page, setPage] = useState(0)
   const [hideBacklog, setHideBacklog] = useState(true)
   const types = useMemo(() => [...new Set(snap.issues.map(i => i.type))].sort(), [snap])
   const domains = useMemo(() => [...new Set(snap.issues.map(i => i.domain))].sort(), [snap])
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase()
-    return snap.issues.filter(i =>
-      (!t || i.key.toLowerCase().includes(t) || i.summary.toLowerCase().includes(t)) &&
-      (!type || i.type === type) &&
-      (!cat || (cat === 'open' ? i.category !== 'done' : i.category === cat)) &&
-      (!code || i.code_state === code) && (!dom || i.domain === dom) &&
-      (!gap || i.gaps.includes(gap)) && (!version || (i.versions || []).includes(version)))
-  }, [snap, q, type, cat, code, dom, gap, version])
-  useEffect(() => setPage(0), [q, type, cat, code, dom, gap, version])
+    return snap.issues.filter(i => {
+      if (t && !i.key.toLowerCase().includes(t) && !i.summary.toLowerCase().includes(t)) return false
+      if (type && i.type !== type) return false
+      if (cat && (cat === 'open' ? i.category === 'done' : i.category !== cat)) return false
+      if (code && i.code_state !== code) return false
+      if (dom && i.domain !== dom) return false
+      if (gap && !i.gaps.includes(gap)) return false
+      if (version && !(i.versions || []).includes(version)) return false
+      if (testsFilter) {
+        const hasTests = i.test_files && Number(i.test_files) > 0
+        if (testsFilter === 'has' && !hasTests) return false
+        if (testsFilter === 'none' && hasTests) return false
+      }
+      if (validatedFilter) {
+        const vs = i.validation?.status
+        if (validatedFilter === 'passed' && vs !== 'passed') return false
+        if (validatedFilter === 'failed' && vs !== 'failed') return false
+        if (validatedFilter === 'none' && vs) return false
+      }
+      if (mergesFilter) {
+        const hasMerges = i.changes && Number(i.changes) > 0
+        if (mergesFilter === 'has' && !hasMerges) return false
+        if (mergesFilter === 'none' && hasMerges) return false
+      }
+      if (qaFilter) {
+        const qa = qaReadiness(i)
+        if (qaFilter === 'red' && qa.level !== 'red') return false
+        if (qaFilter === 'amber' && qa.level !== 'amber') return false
+        if (qaFilter === 'green' && qa.level !== 'green') return false
+        if (qaFilter === 'gray' && qa.level !== 'gray') return false
+      }
+      return true
+    })
+  }, [snap, q, type, cat, code, dom, gap, version, testsFilter, validatedFilter, mergesFilter, qaFilter])
+  useEffect(() => setPage(0), [q, type, cat, code, dom, gap, version, testsFilter, validatedFilter, mergesFilter, qaFilter])
   const PAGE = 100
   const releases = snap.releases.filter(r => !hideBacklog || (!/backlog/i.test(r.version) && r.version !== '(no fix version)'))
   const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
@@ -451,13 +936,18 @@ function Trace({ snap, jiraBase, openIssue }) {
     <div className="space-y-4">
       <Card title="Releases (Jira fix versions) — requirement → code → environment → validation" icon={Rocket}
             right={<label className="text-xs flex items-center gap-1"><input type="checkbox" checked={hideBacklog} onChange={e => setHideBacklog(e.target.checked)} />hide backlog</label>}>
-        <Table max={360} columns={['Version', 'Tickets', 'Jira progress', 'With code', 'On env', 'Validated', 'Open bugs', '']}
+        <Table max={360} columns={['Version', 'Tickets', 'Jira progress', 'With code', 'On env', 'Validated', 'Open bugs', '', '']}
                rows={releases.map(r => [<b>{r.version}</b>, r.total, <ProgressBar done={r.done} progress={r.in_progress} todo={r.todo} />,
                  `${r.with_code} (${pct(r.with_code, r.total)})`, `${r.deployed} (${pct(r.deployed, r.total)})`, r.validated,
                  r.open_bugs ? <Pill tone="red">{r.open_bugs}</Pill> : 0,
-                 <button className="text-brand-600 hover:underline" onClick={() => { setVersion(r.version === '(no fix version)' ? '' : r.version); setCat('') }}>tickets</button>])} />
+                 <button className="text-brand-600 hover:underline" onClick={() => { setVersion(r.version === '(no fix version)' ? '' : r.version); setCat('') }}>tickets</button>,
+                 <SendToSlack
+                   context={`K1-NG release status — version: ${r.version}, tickets: ${r.total} (done ${r.done}, in progress ${r.in_progress}, todo ${r.todo}), with merged code: ${r.with_code} (${pct(r.with_code, r.total)}), deployed to env: ${r.deployed} (${pct(r.deployed, r.total)}), validated: ${r.validated}, open bugs: ${r.open_bugs}`}
+                   title={`Release: ${r.version}`} />])} />
         <p className="text-xs text-gray-500 mt-2">With code = a merged MR names the ticket. On env = that code is in the SHA the environment runs. Validated = a passing Playwright Lab run for the ticket.</p>
       </Card>
+
+      <EpicsCard snap={snap} jiraBase={jiraBase} openIssue={openIssue} />
 
       <Card title={`Tickets (${fmtN(rows.length)})`} icon={ListChecks}>
         <div className="flex flex-wrap gap-2 mb-3 items-center">
@@ -468,18 +958,53 @@ function Trace({ snap, jiraBase, openIssue }) {
             <option value="open">Not done</option><option value="">Any status</option><option value="new">To do</option><option value="indeterminate">In progress</option><option value="done">Done</option></select>
           <select className={sel} value={code} onChange={e => setCode(e.target.value)}><option value="">Any code state</option>
             {['none', 'merged, not deployed', 'partly deployed', 'deployed', 'merged'].map(x => <option key={x}>{x}</option>)}</select>
+          <select className={sel} value={mergesFilter} onChange={e => setMergesFilter(e.target.value)}>
+            <option value="">Any merges</option><option value="has">Has merges</option><option value="none">No merges</option></select>
+          <select className={sel} value={testsFilter} onChange={e => setTestsFilter(e.target.value)}>
+            <option value="">Any tests</option><option value="has">Has test files</option><option value="none">No test files</option></select>
+          <select className={sel} value={validatedFilter} onChange={e => setValidatedFilter(e.target.value)}>
+            <option value="">Any validation</option><option value="passed">Validated (passed)</option><option value="failed">Failed</option><option value="none">Not validated</option></select>
           <select className={sel} value={dom} onChange={e => setDom(e.target.value)}><option value="">All domains</option>{domains.map(d => <option key={d}>{d}</option>)}</select>
           <select className={sel} value={gap} onChange={e => setGap(e.target.value)}><option value="">Any gap</option>{GAP_FILTERS.map(g => <option key={g}>{g}</option>)}</select>
           <select className={sel} value={version} onChange={e => setVersion(e.target.value)}><option value="">All versions</option>{snap.releases.map(r => <option key={r.version}>{r.version}</option>)}</select>
+          <select className={sel} value={qaFilter} onChange={e => setQaFilter(e.target.value)}>
+            <option value="">Any QA readiness</option>
+            <option value="red">🔴 Not ready / No merge / No tests</option>
+            <option value="amber">🟡 Partial (not deployed / not validated)</option>
+            <option value="green">🟢 Ready</option>
+            <option value="gray">⚪ N/A (Epic / ProductTask)</option>
+          </select>
+          {(q || type || cat !== 'open' || code || dom || gap || version || testsFilter || validatedFilter || mergesFilter || qaFilter) && (
+            <button className="text-xs text-gray-400 hover:text-red-500 underline"
+                    onClick={() => { setQ(''); setType(''); setCat('open'); setCode(''); setDom(''); setGap(''); setVersion(''); setTestsFilter(''); setValidatedFilter(''); setMergesFilter(''); setQaFilter('') }}>
+              Clear all
+            </button>
+          )}
         </div>
+        {type === 'Epic' && (
+          <div className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded px-3 py-2 mb-2 flex items-center gap-2">
+            <span>ℹ️</span>
+            <span>Epics are tracked in the <strong>Epics section</strong> below — this Tickets list shows child issues only. The Epic type filter above finds epics that appear as a parent field on child tickets.</span>
+          </div>
+        )}
         <Table max={620} onRow={(i) => openIssue(rows[page * PAGE + i].key)}
-               columns={['Key', 'Type', 'Summary', 'Status', 'Domain', 'Code', 'Merges', 'Tests', 'Validated', 'Gaps']}
-               rows={rows.slice(page * PAGE, page * PAGE + PAGE).map(i => [
-                 <JiraLink k={i.key} base={jiraBase} />, i.type, <span className="line-clamp-2">{i.summary}</span>,
-                 <Pill tone={catTone(i.category)}>{i.status}</Pill>, i.domain, <Pill tone={codeTone(i.code_state)}>{i.code_state}</Pill>,
-                 i.changes || '—', i.test_files || '—',
-                 i.validation ? <Pill tone={runTone(i.validation.status)}>{i.validation.status}</Pill> : '—',
-                 <span className="flex flex-wrap gap-1">{i.gaps.map(g => <Pill key={g} tone="amber">{g}</Pill>)}</span>])} />
+               columns={['Key', 'Type', 'Summary', 'Status', 'Domain', 'Code', 'Merges', 'Tests', 'Validated', 'Gaps', 'QA', '']}
+               rows={rows.slice(page * PAGE, page * PAGE + PAGE).map(i => {
+                 const qa = qaReadiness(i)
+                 const ctx = `Ticket ${i.key} — ${i.type}: ${i.summary}\nStatus: ${i.status} | Domain: ${i.domain} | Code: ${i.code_state}\nTests: ${i.test_files || 0} files | Gaps: ${i.gaps.join(', ') || 'none'}\nQA readiness: ${qa.label} (${qa.tip})`
+                 return [
+                   <JiraLink k={i.key} base={jiraBase} />, i.type, <span className="line-clamp-2">{i.summary}</span>,
+                   <Pill tone={catTone(i.category)}>{i.status}</Pill>, i.domain, <Pill tone={codeTone(i.code_state)}>{i.code_state}</Pill>,
+                   i.changes || '—', i.test_files || '—',
+                   i.validation ? <Pill tone={runTone(i.validation.status)}>{i.validation.status}</Pill> : '—',
+                   <span className="flex flex-wrap gap-1">{i.gaps.map(g => <Pill key={g} tone="amber">{g}</Pill>)}</span>,
+                   <span title={qa.tip}><Pill tone={qa.level === 'green' ? 'green' : qa.level === 'amber' ? 'amber' : 'red'}>{qa.label}</Pill></span>,
+                   <span className="flex gap-1.5">
+                     <SendToSlack context={ctx} title={`${i.key}: ${i.summary.slice(0, 60)}`} />
+                     <AddToJira issueKey={i.key} summary={i.summary} context={ctx} />
+                   </span>,
+                 ]
+               })} />
         {rows.length > PAGE && (
           <div className="flex items-center gap-2 mt-2 text-xs">
             <button className="btn-secondary text-xs" disabled={!page} onClick={() => setPage(p => p - 1)}>Previous</button>
@@ -489,13 +1014,6 @@ function Trace({ snap, jiraBase, openIssue }) {
         )}
       </Card>
 
-      <Card title={`Epics (${snap.epics.length})`} icon={ListChecks}>
-        <Table max={420} onRow={(i) => openIssue(snap.epics[i].key)}
-               columns={['Epic', 'Summary', 'Domain', 'Children', 'Jira progress', 'With code', 'On env', 'Open bugs']}
-               rows={snap.epics.map(e => [<JiraLink k={e.key} base={jiraBase} />, e.summary, e.domain, e.children,
-                 <ProgressBar done={e.done} progress={0} todo={e.children - e.done} />, e.with_code, e.deployed,
-                 e.open_bugs ? <Pill tone="red">{e.open_bugs}</Pill> : 0])} />
-      </Card>
     </div>
   )
 }
@@ -1247,17 +1765,24 @@ function Tests({ snap, jiraBase }) {
     return m
   }, [ciRunsQ.data])
 
+  const testsSendContext = `K1-NG test coverage summary — UI e2e (Playwright): ${fmtN(t.ui?.tests)} tests in ${fmtN(t.ui?.files)} spec files (${fmtN(t.ui?.skipped)} skipped). API e2e: ${fmtN(t.api?.cases)} cases in ${t.api?.suites?.length || 0} suites. Unit/use-case: ${fmtN(t.unit?.cases)} cases. UI automation plan: ${snap.summary.plan_automated} of ${plan.total || '?'} (${plan.total ? pct(snap.summary.plan_automated, plan.total) : '?'}).`
+
   return (
     <div className="space-y-4">
       {/* ── Stats row ── */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <Stat label="UI e2e (Playwright)" value={fmtN(t.ui?.tests)} sub={`${fmtN(t.ui?.files)} spec files · ${fmtN(t.ui?.skipped)} skipped`} />
-        <Stat label="API e2e cases" value={fmtN(t.api?.cases)} sub={`${t.api?.suites?.length || 0} suites`} />
-        <Stat label="Unit / use-case cases" value={fmtN(t.unit?.cases)} sub={`${fmtN(t.unit?.files)} spec files`} />
-        <Stat label="Contract suites" value={fmtN(t.unit?.contract_files)} sub="fake vs real repository" />
-        <Stat label="Connector tests (pytest)" value={fmtN((t.python || []).reduce((a, p) => a + p.cases, 0))} sub={(t.python || []).map(p => `${p.connector} ${p.cases}`).join(' · ')} />
-        <Stat label="UI plan automated" value={plan.total ? pct(snap.summary.plan_automated, plan.total) : '—'}
-              sub={plan.total ? `${fmtN(snap.summary.plan_automated)} of ${fmtN(plan.total)} · ${plan.need_player} need the player, ${plan.manual} manual` : ''} />
+      <div className="relative">
+        <div className="absolute top-0 right-0 z-10">
+          <SendToSlack context={testsSendContext} title="Tests & Coverage summary" />
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          <Stat label="UI e2e (Playwright)" value={fmtN(t.ui?.tests)} sub={`${fmtN(t.ui?.files)} spec files · ${fmtN(t.ui?.skipped)} skipped`} />
+          <Stat label="API e2e cases" value={fmtN(t.api?.cases)} sub={`${t.api?.suites?.length || 0} suites`} />
+          <Stat label="Unit / use-case cases" value={fmtN(t.unit?.cases)} sub={`${fmtN(t.unit?.files)} spec files`} />
+          <Stat label="Contract suites" value={fmtN(t.unit?.contract_files)} sub="fake vs real repository" />
+          <Stat label="Connector tests (pytest)" value={fmtN((t.python || []).reduce((a, p) => a + p.cases, 0))} sub={(t.python || []).map(p => `${p.connector} ${p.cases}`).join(' · ')} />
+          <Stat label="UI plan automated" value={plan.total ? pct(snap.summary.plan_automated, plan.total) : '—'}
+                sub={plan.total ? `${fmtN(snap.summary.plan_automated)} of ${fmtN(plan.total)} · ${plan.need_player} need the player, ${plan.manual} manual` : ''} />
+        </div>
       </div>
 
       {/* ── CI gates + Coverage plan ── */}
@@ -1666,30 +2191,48 @@ function SlackDigest({ days, openIssue }) {
   const qc = useQueryClient()
   const last = useQuery({ queryKey: ['ng-slack-summary'], queryFn: () => get('/slack/summary') })
   const run = useMutation({ mutationFn: () => post('/slack/summary', { days }),
-                            onSuccess: (d) => { qc.setQueryData(['ng-slack-summary'], { summary: d }); qc.invalidateQueries({ queryKey: ['ng-notif'] }) } })
+                            onSuccess: (d) => { qc.setQueryData(['ng-slack-summary'], { summary: d }); qc.invalidateQueries({ queryKey: ['ng-notif'] }); setHebrewData(null) } })
   const tick = useMutation({ mutationFn: (b) => post('/slack/summary/action', b),
                              onSuccess: (d) => qc.setQueryData(['ng-slack-summary'], { summary: d }) })
   const [qaOnly, setQaOnly] = useState(true)
+  const [hebrewData, setHebrewData] = useState(null)
+  const translate = useMutation({ mutationFn: () => post('/slack/summary/translate', { lang: 'he' }),
+                                   onSuccess: (d) => setHebrewData(d) })
   const s = last.data?.summary
+  const display = hebrewData || s
+  const isHebrew = !!hebrewData
   const done = new Set(s?.done || [])
-  const actions = (s?.action_items || []).filter(a => !qaOnly || a.qa_related)
+  const actions = (display?.action_items || []).filter(a => !qaOnly || a.qa_related)
   const order = { high: 0, medium: 1, low: 2 }
   return (
     <Card title="NextGen Slack digest" icon={Sparkles} right={
       <span className="flex items-center gap-2">
         {s && <span className="text-xs text-gray-500">{s.messages} messages · {s.days} days · {ago(s.generated_at)}</span>}
+        {s && <SendToSlack context={`K1-NG NextGen Slack digest:\n${s.headline}\n\n${s.overview}`} title="Share digest to Slack" />}
+        {s && (
+          <button
+            className={`text-xs flex items-center gap-1 px-2 py-1 rounded border transition-colors ${isHebrew ? 'bg-blue-100 border-blue-300 text-blue-700 dark:bg-blue-900/40 dark:border-blue-600 dark:text-blue-300' : 'border-gray-300 dark:border-slate-600 hover:bg-gray-100 dark:hover:bg-slate-700'}`}
+            disabled={translate.isPending}
+            onClick={() => isHebrew ? setHebrewData(null) : translate.mutate()}
+            title={isHebrew ? 'Switch back to English' : 'Translate digest to Hebrew'}
+          >
+            {translate.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <span>🇮🇱</span>}
+            {translate.isPending ? 'Translating…' : isHebrew ? 'English' : 'עברית'}
+          </button>
+        )}
         <button className="btn-primary text-xs flex items-center gap-1" disabled={run.isPending} onClick={() => run.mutate()}>
           {run.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
           {run.isPending ? 'Reading the channels…' : `Summarize last ${days} day${days > 1 ? 's' : ''}`}
         </button>
       </span>}>
       <ErrorBox error={run.error} />
+      <ErrorBox error={translate.error} />
       {!s && !run.isPending && <p className="text-sm text-gray-500">Compiles every next-gen channel, threads included, into one digest: decisions, action items (QA ones flagged and sent to Notifications), QA insights and open questions — each linked back to the Slack message. Also refreshed automatically every 6 hours.</p>}
-      {s && (
-        <div className="space-y-4 text-sm">
+      {display && (
+        <div className="space-y-4 text-sm" dir={isHebrew ? 'rtl' : 'ltr'}>
           <div>
-            <p className="font-semibold">{s.headline}</p>
-            <p className="text-gray-700 dark:text-slate-300 mt-1 whitespace-pre-wrap">{s.overview}</p>
+            <p className="font-semibold">{display.headline}</p>
+            <p className="text-gray-700 dark:text-slate-300 mt-1 whitespace-pre-wrap">{display.overview}</p>
             <p className="text-xs text-gray-400 mt-1">Read: {(s.channels_read || []).map(c => '#' + c).join(', ')}</p>
           </div>
 
@@ -1698,37 +2241,45 @@ function SlackDigest({ days, openIssue }) {
               <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Action items ({actions.length})</p>
               <label className="text-xs flex items-center gap-1"><input type="checkbox" checked={qaOnly} onChange={e => setQaOnly(e.target.checked)} />QA-related only</label>
             </div>
-            <Table max={360} columns={['', 'Priority', 'Task', 'Owner', 'Due', 'Source']}
-                   rows={[...actions].sort((a, b) => order[a.priority] - order[b.priority]).map(a => [
-                     <input type="checkbox" checked={done.has(a.task)} onChange={e => tick.mutate({ task: a.task, done: e.target.checked })} />,
-                     <Pill tone={levelTone(a.priority)}>{a.priority}</Pill>,
-                     <span className={done.has(a.task) ? 'line-through text-gray-400' : ''}>{a.task}{a.qa_related && !qaOnly && <> <Pill tone="purple">QA</Pill></>}</span>,
-                     a.owner || '—', a.due || '—', <SourceLinks sources={a.sources} />])} />
+            <Table max={360} columns={['', 'Priority', 'Task', 'Owner', 'Due', 'Source', '']}
+                   rows={[...actions].sort((a, b) => order[a.priority] - order[b.priority]).map(a => {
+                     const src0 = (a.sources || [])[0]
+                     const thread = src0?.link ? { ...parseSlackLink(src0.link), channelName: src0.channel } : null
+                     return [
+                       <input type="checkbox" checked={done.has(a.task)} onChange={e => tick.mutate({ task: a.task, done: e.target.checked })} />,
+                       <Pill tone={levelTone(a.priority)}>{a.priority}</Pill>,
+                       <span className={done.has(a.task) ? 'line-through text-gray-400' : ''}>{a.task}{a.qa_related && !qaOnly && <> <Pill tone="purple">QA</Pill></>}</span>,
+                       a.owner || '—', a.due || '—', <SourceLinks sources={a.sources} />,
+                       thread?.channelId
+                         ? <SendToSlack context={`Reply to Slack action item: ${a.task}. Owner: ${a.owner || '—'}. Due: ${a.due || '—'}. Priority: ${a.priority}.`} title={`Reply: ${a.task.slice(0, 60)}`} threadInfo={thread} />
+                         : <SendToSlack context={`K1-NG action item: ${a.task}. Owner: ${a.owner || '—'}. Due: ${a.due || '—'}. Priority: ${a.priority}.`} title={`Action item: ${a.task.slice(0, 60)}`} />,
+                     ]
+                   })} />
           </div>
 
           <div className="grid xl:grid-cols-2 gap-4">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">QA insights ({s.qa_insights.length})</p>
-              <ul className="space-y-1.5">{s.qa_insights.map((q, i) => (
+              <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">QA insights ({display.qa_insights.length})</p>
+              <ul className="space-y-1.5">{display.qa_insights.map((q, i) => (
                 <li key={i}><Pill tone={KIND_TONE[q.kind]}>{q.kind}</Pill> <b>{q.title}</b> — <span className="text-gray-600 dark:text-slate-400">{q.detail}</span>
                   {q.tickets.map(k => <button key={k} className="ml-1" onClick={() => openIssue(k)}><Pill tone="blue">{k}</Pill></button>)}
                   <SourceLinks sources={q.sources} /></li>))}</ul>
             </div>
             <div className="space-y-3">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">Decisions ({s.decisions.length})</p>
-                <ul className="list-disc ml-4 space-y-1">{s.decisions.map((d, i) => <li key={i}>{d.text}<SourceLinks sources={d.sources} /></li>)}</ul>
+                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">Decisions ({display.decisions.length})</p>
+                <ul className="list-disc ml-4 space-y-1">{display.decisions.map((d, i) => <li key={i}>{d.text}<SourceLinks sources={d.sources} /></li>)}</ul>
               </div>
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">Open questions ({s.open_questions.length})</p>
-                <ul className="list-disc ml-4 space-y-1">{s.open_questions.map((q, i) => <li key={i}>{q.question}<SourceLinks sources={q.sources} /></li>)}</ul>
+                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">Open questions ({display.open_questions.length})</p>
+                <ul className="list-disc ml-4 space-y-1">{display.open_questions.map((q, i) => <li key={i}>{q.question}<SourceLinks sources={q.sources} /></li>)}</ul>
               </div>
             </div>
           </div>
 
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">By channel</p>
-            <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-2">{s.channels.map(c => (
+            <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-2">{display.channels.map(c => (
               <div key={c.channel} className="border border-gray-200 dark:border-slate-700 rounded p-2 text-xs"><p className="font-medium">#{c.channel.replace(/^#/, '')}</p><p className="text-gray-600 dark:text-slate-400 mt-1">{c.summary}</p></div>))}</div>
           </div>
         </div>

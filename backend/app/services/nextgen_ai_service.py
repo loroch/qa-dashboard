@@ -218,6 +218,58 @@ Do not repeat tests that already exist."""
         return data
 
     # ------------------------------------------------------------------
+    async def epic_lab_script(self, epic_key: str) -> dict:
+        """Generate a combined Playwright script that validates all children of an Epic that have test changes."""
+        snap = await self.hub.snapshot()
+        if not snap:
+            raise ValueError("No snapshot available — refresh the hub first")
+        epic_key = epic_key.upper()
+        epic = next((e for e in snap.get("epics", []) if e["key"] == epic_key), None)
+        if not epic:
+            raise ValueError(f"Epic {epic_key} not found in snapshot")
+        children_with_tests = [
+            i for i in snap.get("issues", [])
+            if i.get("parent") == epic_key and i.get("test_files") and int(i.get("test_files") or 0) > 0
+        ]
+        if not children_with_tests:
+            raise ValueError(f"No child tickets of {epic_key} have test file changes in their MRs")
+        ticket_lines = "\n".join(
+            f"  - {i['key']} ({i['type']}): {i['summary']} [status: {i['status']}, code: {i['code_state']}]"
+            for i in children_with_tests[:20]
+        )
+        prompt = f"""Write the BODY of a Playwright script that validates the key acceptance criteria for
+the following child tickets of Epic {epic_key}: {epic['summary']}.
+
+CHILD TICKETS WITH TEST COVERAGE ({len(children_with_tests)} tickets):
+{ticket_lines}
+
+The body runs inside an async function. Available (do not import, do not launch browser):
+  page, context            Playwright page/context, already open
+  login()                  signs in with the QA account (call it first)
+  open(route)              navigate to CFG.url + route and wait for render
+  step(name, async fn)     named, timed, screenshotted step — throws on failure
+  expect.visible(selector), expect.text(words), expect.ok(condition, message)
+  log(...)                 console line
+  CFG.url                  environment base URL (no trailing slash); main routes: {', '.join(DEFAULT_ROUTES)}
+
+Rules: Angular SPA — NEVER use 'networkidle'; use open(route) then wait for the specific element.
+Group steps by ticket (comment the ticket key above each group). Prioritise tickets whose code is
+merged but not yet validated (code_state != 'none', validation missing).
+Keep it under 200 lines. Read-only checks unless a ticket is about creating data."""
+        schema = {"type": "object", "properties": {
+            "script": {"type": "string"},
+            "explanation": {"type": "string"},
+            "tickets_covered": {"type": "array", "items": {"type": "string"}},
+            "manual_checks": {"type": "array", "items": {"type": "string"}}},
+            "required": ["script", "explanation", "tickets_covered", "manual_checks"],
+            "additionalProperties": False}
+        data = await _claude(prompt, schema, max_tokens=12000)
+        data["issue_key"] = epic_key
+        data["name"] = f"Epic {epic_key} — {epic['summary'][:70]}"
+        data["tickets_count"] = len(children_with_tests)
+        return data
+
+    # ------------------------------------------------------------------
     async def lab_script(self, issue_key: str) -> dict:
         d = await self.hub.issue_detail(issue_key)
         ux = self.hub.ux_context(d["key"])
@@ -574,6 +626,74 @@ Every item cites the message ids it comes from in `refs` (e.g. ["M12","M14"]). U
     async def last_slack_summary(self) -> Optional[dict]:
         return await self.hub._get_setting(SLACK_SUMMARY_KEY)
 
+    async def translate_slack_summary(self, lang: str = "he") -> dict:
+        """Translate the last saved digest into the requested language (default: Hebrew)."""
+        data = await self.last_slack_summary()
+        if not data:
+            raise ValueError("No digest to translate — run Summarize first")
+        schema = {
+            "type": "object",
+            "properties": {
+                "headline":        {"type": "string"},
+                "overview":        {"type": "string"},
+                "channels":        {"type": "array", "items": {"type": "object",
+                    "properties": {"channel": {"type": "string"}, "summary": {"type": "string"}},
+                    "required": ["channel", "summary"], "additionalProperties": False}},
+                "decisions":       {"type": "array", "items": {"type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"], "additionalProperties": False}},
+                "action_items":    {"type": "array", "items": {"type": "object",
+                    "properties": {"task": {"type": "string"}},
+                    "required": ["task"], "additionalProperties": False}},
+                "qa_insights":     {"type": "array", "items": {"type": "object",
+                    "properties": {"title": {"type": "string"}, "detail": {"type": "string"}},
+                    "required": ["title", "detail"], "additionalProperties": False}},
+                "open_questions":  {"type": "array", "items": {"type": "object",
+                    "properties": {"question": {"type": "string"}},
+                    "required": ["question"], "additionalProperties": False}},
+            },
+            "required": ["headline", "overview", "channels", "decisions", "action_items", "qa_insights", "open_questions"],
+            "additionalProperties": False,
+        }
+        import json as _json
+        text_payload = _json.dumps({
+            "headline": data.get("headline", ""),
+            "overview": data.get("overview", ""),
+            "channels": [{"channel": c["channel"], "summary": c["summary"]} for c in data.get("channels", [])],
+            "decisions": [{"text": d["text"]} for d in data.get("decisions", [])],
+            "action_items": [{"task": a["task"]} for a in data.get("action_items", [])],
+            "qa_insights": [{"title": i["title"], "detail": i["detail"]} for i in data.get("qa_insights", [])],
+            "open_questions": [{"question": q["question"]} for q in data.get("open_questions", [])],
+        }, ensure_ascii=False)
+        lang_name = {"he": "Hebrew", "ar": "Arabic", "fr": "French", "es": "Spanish"}.get(lang, lang)
+        prompt = (f"Translate every text value in the JSON below into {lang_name}. "
+                  f"Keep all keys, ticket numbers (e.g. K1NG-123), channel names, and proper nouns as-is. "
+                  f"Return only valid JSON matching the same schema.\n\n{text_payload}")
+        translated = await _claude(prompt, schema, max_tokens=8000)
+        # Merge translated text back onto original data (keep refs/sources/links intact)
+        import copy
+        result = copy.deepcopy(data)
+        result["headline"] = translated.get("headline", data.get("headline", ""))
+        result["overview"] = translated.get("overview", data.get("overview", ""))
+        for i, c in enumerate(result.get("channels", [])):
+            if i < len(translated.get("channels", [])):
+                c["summary"] = translated["channels"][i].get("summary", c["summary"])
+        for i, d in enumerate(result.get("decisions", [])):
+            if i < len(translated.get("decisions", [])):
+                d["text"] = translated["decisions"][i].get("text", d["text"])
+        for i, a in enumerate(result.get("action_items", [])):
+            if i < len(translated.get("action_items", [])):
+                a["task"] = translated["action_items"][i].get("task", a["task"])
+        for i, ins in enumerate(result.get("qa_insights", [])):
+            if i < len(translated.get("qa_insights", [])):
+                ins["title"] = translated["qa_insights"][i].get("title", ins["title"])
+                ins["detail"] = translated["qa_insights"][i].get("detail", ins["detail"])
+        for i, q in enumerate(result.get("open_questions", [])):
+            if i < len(translated.get("open_questions", [])):
+                q["question"] = translated["open_questions"][i].get("question", q["question"])
+        result["translated_to"] = lang
+        return result
+
     async def mark_action(self, task: str, done: bool) -> dict:
         data = await self.last_slack_summary() or {}
         marks = set(data.get("done", []))
@@ -581,6 +701,123 @@ Every item cites the message ids it comes from in `refs` (e.g. ["M12","M14"]). U
         data["done"] = sorted(marks)
         await self.hub._put_setting(SLACK_SUMMARY_KEY, data)
         return data
+
+    async def _slack_http(self):
+        """Return (client, token) for one-off Slack API calls. Caller owns the client lifetime."""
+        cfg = await self.hub.get_config(reveal=True)
+        sl = cfg.get("slack") or {}
+        token = sl.get("token") or sl.get("user_token")
+        if not token:
+            raise ValueError("Slack bot token not configured — add it in Settings")
+        return httpx.AsyncClient(base_url="https://slack.com/api",
+                                 headers={"Authorization": f"Bearer {token}"}, timeout=20)
+
+    async def get_slack_channels(self) -> list[dict]:
+        """Return all public/private channels the bot can see."""
+        async with await self._slack_http() as c:
+            channels, cursor = [], None
+            while True:
+                r = (await c.get("/conversations.list", params={
+                    "types": "public_channel,private_channel",
+                    "limit": 1000, "exclude_archived": "true",
+                    **({"cursor": cursor} if cursor else {})})).json()
+                if not r.get("ok"):
+                    break
+                for ch in r.get("channels", []):
+                    channels.append({"id": ch["id"], "name": ch["name"], "private": ch.get("is_private", False)})
+                cursor = (r.get("response_metadata") or {}).get("next_cursor") or None
+                if not cursor:
+                    break
+        return sorted(channels, key=lambda x: x["name"])
+
+    async def get_slack_members(self) -> list[dict]:
+        """Return workspace members for the mention picker."""
+        async with await self._slack_http() as c:
+            members, cursor = [], None
+            while True:
+                r = (await c.get("/users.list", params={"limit": 500, **({"cursor": cursor} if cursor else {})})).json()
+                if not r.get("ok"):
+                    break
+                for u in r.get("members", []):
+                    if u.get("deleted") or u.get("is_bot") or u.get("id") == "USLACKBOT":
+                        continue
+                    p = u.get("profile") or {}
+                    name = p.get("display_name") or p.get("real_name") or u.get("name") or u["id"]
+                    members.append({"id": u["id"], "name": name})
+                cursor = (r.get("response_metadata") or {}).get("next_cursor") or None
+                if not cursor:
+                    break
+        return sorted(members, key=lambda x: x["name"].lower())
+
+    async def ai_compose_message(self, context: str, channel: str = "", mention: str = "") -> str:
+        """Ask Claude to draft a Slack message based on the provided data context."""
+        to_part = f" directed to {mention}" if mention else ""
+        ch_part = f" for channel #{channel}" if channel else ""
+        prompt = (
+            f"You are a QA manager writing a concise Slack message{ch_part}{to_part}.\n"
+            f"Base the message on this data:\n\n{context}\n\n"
+            f"Write a clear, professional Slack message (2–5 sentences max). "
+            f"Use Slack markdown (*bold*, _italic_, bullet points with •). "
+            f"If a person is mentioned, address them naturally at the start. "
+            f"Do NOT add greetings like 'Hello' or sign-offs. Return only the message text."
+        )
+        schema = {"type": "object", "properties": {"message": {"type": "string"}},
+                  "required": ["message"], "additionalProperties": False}
+        result = await _claude(prompt, schema, max_tokens=800)
+        return result.get("message", "")
+
+    async def send_slack_message(self, channel_id: str, text: str) -> dict:
+        """Post a message to a Slack channel."""
+        async with await self._slack_http() as c:
+            r = (await c.post("/chat.postMessage", json={"channel": channel_id, "text": text, "mrkdwn": True})).json()
+            if not r.get("ok"):
+                raise RuntimeError(f"Slack send failed: {r.get('error')}")
+            return {"ts": r.get("ts"), "channel": r.get("channel")}
+
+    async def reply_slack_message(self, channel_id: str, thread_ts: str, text: str) -> dict:
+        """Reply to a Slack thread."""
+        async with await self._slack_http() as c:
+            r = (await c.post("/chat.postMessage",
+                              json={"channel": channel_id, "thread_ts": thread_ts, "text": text, "mrkdwn": True})).json()
+            if not r.get("ok"):
+                raise RuntimeError(f"Slack reply failed: {r.get('error')}")
+            return {"ts": r.get("ts"), "channel": r.get("channel")}
+
+    # ------------------------------------------------------------------
+    # Jira comments
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _text_to_adf(text: str) -> dict:
+        paragraphs = []
+        for para in text.strip().split("\n\n"):
+            content = []
+            for i, line in enumerate(para.strip().split("\n")):
+                if i > 0:
+                    content.append({"type": "hardBreak"})
+                content.append({"type": "text", "text": line})
+            if content:
+                paragraphs.append({"type": "paragraph", "content": content})
+        return {"version": 1, "type": "doc",
+                "content": paragraphs or [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
+
+    async def add_jira_comment(self, key: str, text: str) -> dict:
+        jira = get_jira_client()
+        result = await jira.post(f"/issue/{key.upper()}/comment", {"body": self._text_to_adf(text)})
+        return {"id": result.get("id"), "key": key.upper(), "ok": True}
+
+    async def ai_compose_jira_comment(self, key: str, context: str) -> str:
+        prompt = (
+            f"You are a QA manager writing a Jira comment on issue {key}.\n"
+            f"Base the comment on this data:\n\n{context}\n\n"
+            f"Write a clear, professional comment (3–6 sentences). "
+            f"Use plain text with line breaks for readability. No markdown symbols. "
+            f"No greetings or sign-offs. Return only the comment text."
+        )
+        schema = {"type": "object", "properties": {"comment": {"type": "string"}},
+                  "required": ["comment"], "additionalProperties": False}
+        result = await _claude(prompt, schema, max_tokens=600)
+        return result.get("comment", "")
 
     async def auto_slack_summary(self, every_hours: int = 6) -> None:
         last = await self.last_slack_summary()

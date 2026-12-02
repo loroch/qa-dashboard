@@ -161,6 +161,19 @@ async def lab_script(body: dict):
     return await _guard(get_nextgen_ai_service().lab_script(body["issue_key"]), "Script generation")
 
 
+@router.post("/lab/runs/epic/{epic_key}")
+async def lab_run_epic(epic_key: str):
+    """Generate a combined Playwright script for all children of an Epic that have tests, then start the run."""
+    ai = get_nextgen_ai_service()
+    cfg = await _hub().get_config(reveal=True)
+    data = await _guard(ai.epic_lab_script(epic_key.upper()), "Epic script generation")
+    run = await get_nextgen_lab_service().create_run(
+        data["name"], data["script"], cfg, issue_key=epic_key.upper(), kind="epic"
+    )
+    return {**run, "explanation": data.get("explanation"), "tickets_covered": data.get("tickets_covered", []),
+            "tickets_count": data.get("tickets_count", 0), "manual_checks": data.get("manual_checks", [])}
+
+
 @router.get("/slack")
 async def slack(days: Optional[int] = None):
     return await _guard(get_nextgen_ai_service().slack_feed(days), "Slack")
@@ -175,6 +188,72 @@ async def slack_summary_last():
 async def slack_summary(body: dict):
     days = int(body.get("days") or 7)
     return await _guard(get_nextgen_ai_service().slack_summary(days), "Slack summary")
+
+
+@router.get("/slack/channels")
+async def slack_channels():
+    return {"channels": await _guard(get_nextgen_ai_service().get_slack_channels(), "Slack channels")}
+
+
+@router.get("/slack/members")
+async def slack_members():
+    return {"members": await _guard(get_nextgen_ai_service().get_slack_members(), "Slack members")}
+
+
+@router.post("/slack/compose")
+async def slack_compose(body: dict):
+    ctx = (body.get("context") or "").strip()
+    if not ctx:
+        raise HTTPException(status_code=400, detail="context is required")
+    msg = await _guard(
+        get_nextgen_ai_service().ai_compose_message(ctx, body.get("channel", ""), body.get("mention", "")),
+        "Compose"
+    )
+    return {"message": msg}
+
+
+@router.post("/slack/send")
+async def slack_send(body: dict):
+    channel_id = (body.get("channel_id") or "").strip()
+    text = (body.get("text") or "").strip()
+    if not channel_id or not text:
+        raise HTTPException(status_code=400, detail="channel_id and text are required")
+    return await _guard(get_nextgen_ai_service().send_slack_message(channel_id, text), "Send")
+
+
+@router.post("/slack/reply")
+async def slack_reply(body: dict):
+    channel_id = (body.get("channel_id") or "").strip()
+    thread_ts = (body.get("thread_ts") or "").strip()
+    text = (body.get("text") or "").strip()
+    if not channel_id or not thread_ts or not text:
+        raise HTTPException(status_code=400, detail="channel_id, thread_ts and text are required")
+    return await _guard(get_nextgen_ai_service().reply_slack_message(channel_id, thread_ts, text), "Reply")
+
+
+@router.post("/jira/comment")
+async def jira_add_comment(body: dict):
+    key = (body.get("key") or "").strip().upper()
+    text = (body.get("text") or "").strip()
+    if not key or not text:
+        raise HTTPException(status_code=400, detail="key and text are required")
+    return await _guard(get_nextgen_ai_service().add_jira_comment(key, text), "Jira comment")
+
+
+@router.post("/jira/compose")
+async def jira_compose_comment(body: dict):
+    key = (body.get("key") or "").strip().upper()
+    ctx = (body.get("context") or "").strip()
+    if not key or not ctx:
+        raise HTTPException(status_code=400, detail="key and context are required")
+    comment = await _guard(get_nextgen_ai_service().ai_compose_jira_comment(key, ctx), "Jira compose")
+    return {"comment": comment}
+
+
+@router.post("/slack/summary/translate")
+async def slack_summary_translate(body: dict):
+    lang = (body.get("lang") or "he").strip().lower()
+    return await _guard(get_nextgen_ai_service().translate_slack_summary(lang), "Translate digest")
 
 
 @router.post("/slack/summary/action")

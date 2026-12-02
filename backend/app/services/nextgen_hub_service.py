@@ -906,6 +906,8 @@ class NextGenHubService:
                           "children": len(ch), "done": sum(1 for x in ch if x["category"] == "done"),
                           "with_code": sum(1 for x in ch if x["code_state"] != "none"),
                           "deployed": sum(1 for x in ch if x["code_state"] in ("deployed", "partly deployed")),
+                          "tests": sum(1 for x in ch if x.get("test_files") and int(x["test_files"] or 0) > 0),
+                          "validated": sum(1 for x in ch if x.get("validation") and x["validation"]["status"] == "passed"),
                           "open_bugs": sum(1 for x in ch if x["type"] == "Bug" and x["category"] != "done")})
         epics.sort(key=lambda e: (-e["children"], e["key"]))
 
