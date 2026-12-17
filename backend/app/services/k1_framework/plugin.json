@@ -1,0 +1,17 @@
+{
+  "name": "k1-core",
+  "version": "0.26.1",
+  "description": "Kabatone K1 AI-Dev core skills: refine, plan, implement (TDD), test, simplify, review, ship, and an orchestrator that chains them. Plus safety hooks, CLAUDE.md templates, and the repo scaffold command.",
+  "author": {
+    "name": "Kabatone R&D"
+  },
+  "keywords": [
+    "kabatone",
+    "k1",
+    "workflow",
+    "tdd",
+    "code-review",
+    "orchestrator"
+  ],
+  "license": "UNLICENSED"
+}

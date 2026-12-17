@@ -125,11 +125,13 @@ async def _claude(content, schema: Optional[dict] = None, max_tokens: int = 1200
         kw["system"] = system
     if schema:
         kw["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
-    msg = await client.messages.create(**kw)
+    # Streamed so large outputs (long Playwright scripts) are allowed — the SDK refuses big non-streaming requests.
+    async with client.messages.stream(**kw) as stream:
+        msg = await stream.get_final_message()
     if msg.stop_reason == "refusal":
         raise RuntimeError("The model declined this request")
     if msg.stop_reason == "max_tokens":
-        raise RuntimeError("The answer was cut off (max_tokens)")
+        raise RuntimeError(f"The answer was cut off — it needed more than {max_tokens} output tokens")
     text = next((b.text for b in msg.content if getattr(b, "type", "") == "text"), "")
     return json.loads(text or "{}") if schema else text
 

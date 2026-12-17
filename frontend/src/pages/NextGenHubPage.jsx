@@ -6,8 +6,8 @@ import { BASE_URL } from '../services/api'
 import {
   LayoutDashboard, ListChecks, ShieldAlert, FlaskConical, Server, PlayCircle, Sparkles, MessageSquare, Bell,
   Settings, Loader2, CheckCircle2, XCircle, AlertTriangle, Info, GitMerge, ExternalLink, X, Search, Play,
-  Wand2, Copy, RefreshCw, Rocket, CircleDot, Palette, Send,
-  ChevronDown, ChevronRight, Plus, Trash2, ClipboardList, BookOpen,
+  Wand2, Copy, RefreshCw, Rocket, CircleDot, Palette, Send, FileCode2,
+  ChevronDown, ChevronRight, Plus, Trash2, ClipboardList, BookOpen, FileText,
 } from 'lucide-react'
 
 // Snapshot builds, AI calls and lab runs are slow
@@ -149,7 +149,7 @@ function MergeList({ changes = [], limit = 30, onIssue }) {
                   )}
                 </div>
                 <div className="flex items-center gap-3 mt-0.5 text-[11px] text-gray-400 flex-wrap">
-                  <span>{ago(c.date)}</span>
+                  <span title={when(c.date)}>{ago(c.date)} · {when(c.date)}</span>
                   {c.author && <span className="text-gray-500 dark:text-gray-400">{c.author}</span>}
                   <span title={`${c.files} files changed`}>{c.files} files</span>
                   {hasTests && <span className="text-green-600 dark:text-green-400">{c.test_files.length} test file{c.test_files.length !== 1 ? 's' : ''}</span>}
@@ -231,6 +231,77 @@ function JiraLink({ k, base }) {
   if (!k) return null
   return <a href={`${base}/browse/${k}`} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}
             className="text-brand-600 dark:text-brand-300 hover:underline font-mono whitespace-nowrap">{k}</a>
+}
+
+const jqlUrl = (base, jql) => `${base}/issues/?jql=${encodeURIComponent(jql)}`
+const BUG_CAT_TONE = { new: 'gray', indeterminate: 'blue', done: 'green' }
+
+// The bugs under an Epic: click the count to see them, each linked to Jira, plus "open as a Jira search".
+function EpicBugs({ epic, base }) {
+  const [pos, setPos] = useState(null)
+  const [showClosed, setShowClosed] = useState(false)
+  const [copied, setCopied] = useState('')
+  const all = epic.bugs || []
+  const stageOf = (b) => b.stage || (b.category === 'done' ? 'closed' : /^inspection$/i.test(b.status || '') ? 'ready_for_test' : 'dev')
+  const open = all.filter(b => stageOf(b) === 'dev')
+  const rft = all.filter(b => stageOf(b) === 'ready_for_test')
+  const closed = all.filter(b => stageOf(b) === 'closed')
+  const list = showClosed ? all : [...open, ...rft]
+  const jqlOpen = `parent = ${epic.key} AND issuetype = Bug AND statusCategory != Done AND status != Inspection ORDER BY priority DESC, key DESC`
+  const jqlRft = `parent = ${epic.key} AND issuetype = Bug AND status = Inspection ORDER BY priority DESC, key DESC`
+  const jqlAll = `parent = ${epic.key} AND issuetype = Bug ORDER BY statusCategory ASC, priority DESC, key DESC`
+  const close = () => { setPos(null); setCopied('') }
+  const copy = (text, what) => { navigator.clipboard?.writeText(text); setCopied(what) }
+  if (!epic.open_bugs && !all.length) return <span className="text-gray-400">0</span>
+  const toggle = (ev) => {
+    ev.stopPropagation()
+    if (pos) return close()
+    const r = ev.currentTarget.getBoundingClientRect()
+    setPos({ top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - 440)), left: Math.max(8, Math.min(r.left - 380, window.innerWidth - 560)) })
+  }
+  return (
+    <span onClick={e => e.stopPropagation()}>
+      <button onClick={toggle} title="Show the bugs of this Epic" className="inline-flex items-center gap-0.5 hover:opacity-80">
+        {epic.open_bugs ? <Pill tone="red">{epic.open_bugs}</Pill> : <span className="text-gray-400">0</span>}
+        {rft.length > 0 && <span className="text-[10px] text-blue-600 whitespace-nowrap" title="Bugs in Inspection — ready for test">+{rft.length} RFT</span>}
+        <ChevronDown className="h-3 w-3 text-gray-400" />
+      </button>
+      {pos && <>
+        <div className="fixed inset-0 z-40" onClick={close} />
+        <div className="fixed z-50 w-[540px] bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg shadow-xl p-3 text-xs" style={{ top: pos.top, left: pos.left }}>
+          <div className="flex items-center gap-2 mb-2">
+            <span className="font-semibold">Bugs of <JiraLink k={epic.key} base={base} /></span>
+            <span className="text-gray-500"><b className="text-red-600">{open.length} with dev</b> · <b className="text-blue-600">{rft.length} ready for test</b> · {closed.length} closed</span>
+            <button className="ml-auto" onClick={close}><X className="h-4 w-4" /></button>
+          </div>
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            <a href={jqlUrl(base, jqlOpen)} target="_blank" rel="noreferrer" className="btn-primary text-[11px] px-2 py-1 inline-flex items-center gap-1"><ExternalLink className="h-3 w-3" />Open bugs in Jira</a>
+            <a href={jqlUrl(base, jqlRft)} target="_blank" rel="noreferrer" className="btn-secondary text-[11px] px-2 py-1 inline-flex items-center gap-1"><ExternalLink className="h-3 w-3" />Ready for test in Jira</a>
+            <a href={jqlUrl(base, jqlAll)} target="_blank" rel="noreferrer" className="btn-secondary text-[11px] px-2 py-1 inline-flex items-center gap-1"><ExternalLink className="h-3 w-3" />All bugs in Jira</a>
+            <button className="btn-secondary text-[11px] px-2 py-1 inline-flex items-center gap-1" onClick={() => copy(jqlUrl(base, showClosed ? jqlAll : jqlOpen), 'link')} title="Copies the open-bugs search (all bugs when 'show closed' is ticked)"><Copy className="h-3 w-3" />{copied === 'link' ? 'Link copied' : 'Copy Jira link'}</button>
+            <button className="btn-secondary text-[11px] px-2 py-1 inline-flex items-center gap-1" disabled={!list.length} onClick={() => copy(list.map(b => `${b.key} — ${b.summary} (${b.status})\n${base}/browse/${b.key}`).join('\n'), 'list')}><Copy className="h-3 w-3" />{copied === 'list' ? 'List copied' : 'Copy list'}</button>
+            <label className="ml-auto flex items-center gap-1 text-gray-500"><input type="checkbox" checked={showClosed} onChange={e => setShowClosed(e.target.checked)} />show closed</label>
+          </div>
+          {!epic.bugs && <p className="text-gray-500">Refresh the hub to load the bug list. The Jira links above already work.</p>}
+          <div className="max-h-80 overflow-auto divide-y divide-gray-100 dark:divide-slate-800">
+            {list.map((b, i) => (
+              <div key={b.key}>
+              {(i === 0 || stageOf(list[i - 1]) !== stageOf(b)) && (
+                <p className={`pt-2 pb-0.5 text-[11px] font-semibold uppercase tracking-wide ${{ dev: 'text-red-600', ready_for_test: 'text-blue-600', closed: 'text-gray-500' }[stageOf(b)]}`}>
+                  {{ dev: `Open — still with dev (${open.length})`, ready_for_test: `Ready for test — Inspection (${rft.length})`, closed: `Closed (${closed.length})` }[stageOf(b)]}</p>)}
+              <div className="flex items-center gap-2 py-1">
+                <JiraLink k={b.key} base={base} />
+                <span className="flex-1 truncate" title={b.summary}>{b.summary}</span>
+                {b.priority && <span className="text-gray-500 whitespace-nowrap">{b.priority}</span>}
+                <Pill tone={BUG_CAT_TONE[b.category] || 'gray'}>{b.status}</Pill>
+                <span className="w-24 truncate text-gray-500" title={b.assignee || 'Unassigned'}>{b.assignee || 'Unassigned'}</span>
+              </div></div>))}
+            {epic.bugs && !list.length && <p className="text-gray-500 py-2">No {showClosed ? '' : 'open '}bugs under this Epic.</p>}
+          </div>
+        </div>
+      </>}
+    </span>
+  )
 }
 
 // ---------------------------------------------------------------- page
@@ -345,8 +416,12 @@ function parseSlackLink(link) {
   return { channelId: m[1], threadTs: ts.slice(0, -6) + '.' + ts.slice(-6) }
 }
 
+const NG_PATTERNS = [/next.?gen/i, /k1.?ng/i, /nextgen/i]
+function isNgChannel(name) { return NG_PATTERNS.some(p => p.test(name)) }
+
 function SlackSendModal({ title, context, threadInfo, onClose }) {
   const [channelId, setChannelId] = useState(threadInfo?.channelId || '')
+  const [channelSearch, setChannelSearch] = useState('')
   const [mention, setMention] = useState({ id: '', name: '' })
   const [memberSearch, setMemberSearch] = useState('')
   const [message, setMessage] = useState('')
@@ -357,6 +432,16 @@ function SlackSendModal({ title, context, threadInfo, onClose }) {
 
   const channelName = threadInfo?.channelName
     || (channels.data?.channels || []).find(c => c.id === channelId)?.name || ''
+
+  const sortedChannels = (channels.data?.channels || []).slice().sort((a, b) => {
+    const aN = isNgChannel(a.name), bN = isNgChannel(b.name)
+    if (aN && !bN) return -1
+    if (!aN && bN) return 1
+    return a.name.localeCompare(b.name)
+  })
+  const filteredChannels = channelSearch.trim()
+    ? sortedChannels.filter(c => c.name.toLowerCase().includes(channelSearch.toLowerCase()))
+    : sortedChannels
 
   const compose = useMutation({
     mutationFn: () => post('/slack/compose', { context, channel: channelName, mention: mention.name }),
@@ -397,13 +482,38 @@ function SlackSendModal({ title, context, threadInfo, onClose }) {
         ) : (
           <div>
             <label className="block text-xs font-medium text-gray-600 dark:text-slate-300 mb-1">Channel</label>
-            <select value={channelId} onChange={e => setChannelId(e.target.value)}
-                    className="w-full text-sm border rounded px-2 py-1.5 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-200">
-              <option value="">— select channel —</option>
-              {(channels.data?.channels || []).map(c => (
-                <option key={c.id} value={c.id}>#{c.name}{c.private ? ' 🔒' : ''}</option>
-              ))}
-            </select>
+            {channelId && channelName ? (
+              <div className="flex items-center gap-2 text-sm border rounded px-2 py-1.5 dark:border-slate-600 bg-indigo-50 dark:bg-indigo-900/30">
+                <span className="text-indigo-700 dark:text-indigo-300 flex-1">#{channelName}</span>
+                <button className="text-gray-400 hover:text-gray-600" onClick={() => { setChannelId(''); setChannelSearch('') }}>
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <div className="relative">
+                <input
+                  value={channelSearch}
+                  onChange={e => setChannelSearch(e.target.value)}
+                  placeholder="Search channels… (nextgen, k1-ng, …)"
+                  className="w-full text-sm border rounded px-2 py-1.5 dark:bg-slate-700 dark:border-slate-600 dark:text-slate-200"
+                  autoFocus
+                />
+                {channels.isLoading && <p className="text-xs text-gray-400 mt-1">Loading channels…</p>}
+                {!channels.isLoading && (
+                  <div className="mt-1 border border-gray-200 dark:border-slate-600 rounded bg-white dark:bg-slate-800 shadow max-h-44 overflow-auto">
+                    {filteredChannels.length === 0 && (
+                      <p className="text-xs text-gray-400 p-2">No channels found{channelSearch ? ` for "${channelSearch}"` : ' — bot may not be a member'}</p>
+                    )}
+                    {filteredChannels.map(c => (
+                      <button key={c.id} onClick={() => { setChannelId(c.id); setChannelSearch('') }}
+                              className={`w-full text-left text-sm px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-1.5 ${isNgChannel(c.name) ? 'font-medium text-indigo-700 dark:text-indigo-300' : ''}`}>
+                        #{c.name}{c.private ? ' 🔒' : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -613,7 +723,7 @@ function EnvStrip({ env, repo }) {
       <span>built {when(v.builtAt)}</span>
       {repo?.main_ahead_of_deployed != null && (
         <span className={repo.main_ahead_of_deployed ? 'text-amber-600 dark:text-amber-400' : ''}>
-          main is <b>{repo.main_ahead_of_deployed}</b> commits ahead of the deployment
+          <b>{repo.main_ahead_of_deployed}</b> commits on main not in deployment
         </span>
       )}
       {env.login && <span>QA sign-in {env.login.ok ? <Pill tone="green">ok</Pill> : <Pill tone="red">failed</Pill>}</span>}
@@ -632,7 +742,7 @@ function Overview({ snap, openIssue, goTab }) {
       <EnvStrip env={snap.env} repo={snap.repo} />
       <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3">
         <Stat label={`Open tickets (${snap.project})`} value={fmtN(s.open)} sub={`${fmtN(s.in_progress)} in progress · ${fmtN(s.done)} done`} />
-        <Stat label="Open bugs" value={fmtN(s.open_bugs)} sub={`${fmtN(s.bugs_created_7d)} opened in 7 days`} tone={s.open_bugs > 20 ? 'warn' : undefined} />
+        <Stat label="Open bugs" value={fmtN(s.open_bugs)} sub={`with dev${s.bugs_ready_for_test != null ? ` · ${fmtN(s.bugs_ready_for_test)} ready for test` : ''} · ${fmtN(s.bugs_created_7d)} new in 7 days`} tone={s.open_bugs > 20 ? 'warn' : undefined} />
         <Stat label="Tickets with merged code" value={fmtN(s.tickets_with_code)} sub={`${fmtN(s.changes_30d)} merges in 30 days`} />
         <Stat label="Merged, not deployed" value={fmtN(s.merged_not_deployed)} tone={s.merged_not_deployed ? 'warn' : undefined} sub="waiting for the next deployment" />
         <Stat label="Deployed, not validated" value={fmtN(s.deployed_not_validated)} sub="last 30 days, no passing lab run" tone={s.deployed_not_validated ? 'warn' : undefined} />
@@ -668,13 +778,29 @@ function Overview({ snap, openIssue, goTab }) {
               <p className="text-gray-700 dark:text-slate-300">{b.status}</p>
               <div>
                 <p className="text-xs font-medium text-gray-500 mb-1">Top risks</p>
-                <ul className="space-y-1">{b.risks.map((r, i) => (
-                  <li key={i}><Pill tone={levelTone(r.severity)}>{r.severity}</Pill> <b>{r.title}</b> — <span className="text-gray-600 dark:text-slate-400">{r.evidence}</span></li>
+                <ul className="space-y-1.5">{b.risks.map((r, i) => (
+                  <li key={i} className="flex items-start gap-1.5">
+                    <Pill tone={levelTone(r.severity)}>{r.severity}</Pill>
+                    <span className="flex-1"><b>{r.title}</b> — <span className="text-gray-600 dark:text-slate-400">{r.evidence}</span></span>
+                    <SendToSlack context={`[K1-NG QA Risk · ${r.severity?.toUpperCase()}]\n*${r.title}*\n${r.evidence}`} title={`Risk: ${r.title}`} className="shrink-0 mt-0.5" />
+                  </li>
                 ))}</ul>
               </div>
               <div className="grid md:grid-cols-2 gap-3">
-                <div><p className="text-xs font-medium text-gray-500 mb-1">Manual testers</p><ul className="list-disc ml-4 space-y-0.5">{b.manual_next_steps.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
-                <div><p className="text-xs font-medium text-gray-500 mb-1">Automation</p><ul className="list-disc ml-4 space-y-0.5">{b.automation_next_steps.map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+                <div>
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <p className="text-xs font-medium text-gray-500">Manual testers</p>
+                    <SendToSlack context={`[K1-NG Manual Tester Actions]\n${b.manual_next_steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}`} title="Manual Tester Actions" />
+                  </div>
+                  <ul className="list-disc ml-4 space-y-0.5">{b.manual_next_steps.map((x, i) => <li key={i}>{x}</li>)}</ul>
+                </div>
+                <div>
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <p className="text-xs font-medium text-gray-500">Automation</p>
+                    <SendToSlack context={`[K1-NG Automation Actions]\n${b.automation_next_steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}`} title="Automation Actions" />
+                  </div>
+                  <ul className="list-disc ml-4 space-y-0.5">{b.automation_next_steps.map((x, i) => <li key={i}>{x}</li>)}</ul>
+                </div>
               </div>
               {b.generated_at && <p className="text-xs text-gray-400">Generated {ago(b.generated_at)}</p>}
             </div>
@@ -691,7 +817,15 @@ function Overview({ snap, openIssue, goTab }) {
                      context={`K1-NG domain QA data — domain: ${d.domain}, risk: ${d.risk_level} (score ${d.risk}), open bugs: ${d.open_bugs}, merges in 14 days: ${d.changes_14d}. Reasons: ${d.reasons.join('; ')}`}
                      title={`Domain: ${d.domain}`} />])} />
         </Card>
-        <Card title="Latest merges to main" icon={GitMerge}>
+        <Card title={`Latest merges to ${snap.repo?.tracked_branch || 'main'}`} icon={GitMerge}
+              right={snap.recent_changes?.length ? (
+                <SendToSlack
+                  context={`[K1-NG Latest merges to ${snap.repo?.tracked_branch || 'main'} — last ${snap.recent_changes.length} changes]\n` +
+                    snap.recent_changes.slice(0, 15).map(c =>
+                      `• ${c.ticket_key || c.ref || '—'} ${c.title || c.message || ''} (${c.author || ''}, ${c.merged_at ? new Date(c.merged_at).toLocaleDateString() : ''})`
+                    ).join('\n')}
+                  title={`Latest merges to ${snap.repo?.tracked_branch || 'main'}`} />
+              ) : null}>
           <MergeList changes={snap.recent_changes} limit={30} onIssue={openIssue} />
         </Card>
       </div>
@@ -763,36 +897,135 @@ function epicQaReadiness(e) {
     : { level: 'amber', label: 'Partial', tip: `${e.validated}/${e.children} validated, ${e.deployed}/${e.children} deployed` }
 }
 
+// ---- Epics report: exactly the rows the filters show, columns Epic / Summary / Domain / Version / Children / Progress / Open bugs
+const epicVersions = (e) => ((e.versions || []).length ? e.versions : (e.child_versions || [])).join(', ')
+const epicPct = (e) => (e.children ? Math.round((e.done / e.children) * 100) : 0)
+const escHtml = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+
+function epicsReportHtml(rows, base, filterText, forEmail = false) {
+  const tot = rows.reduce((a, e) => ({ children: a.children + e.children, done: a.done + e.done, dev: a.dev + (e.dev_open || 0), bugs: a.bugs + (e.open_bugs || 0) }), { children: 0, done: 0, dev: 0, bugs: 0 })
+  const th = 'style="text-align:left;padding:6px 8px;background:#1e3a5f;color:#fff;font-size:12px;border:1px solid #ccc"'
+  const td = 'style="padding:5px 8px;border:1px solid #ddd;font-size:12px;vertical-align:top"'
+  const tdr = 'style="padding:5px 8px;border:1px solid #ddd;font-size:12px;text-align:right;vertical-align:top"'
+  const bar = (p) => `<div style="display:inline-block;width:70px;height:8px;background:#e5e7eb;border-radius:4px;vertical-align:middle;margin-right:6px"><div style="width:${p}%;height:8px;background:#16a34a;border-radius:4px"></div></div>`
+  const body = rows.map(e => `<tr>
+    <td ${td}><a href="${base}/browse/${e.key}">${e.key}</a></td><td ${td}>${escHtml(e.summary)}</td><td ${td} nowrap>${escHtml(e.status || '—')}</td><td ${td}>${escHtml(e.domain)}</td>
+    <td ${td}>${escHtml(epicVersions(e)) || '—'}</td><td ${tdr}>${e.children}</td>
+    <td ${td} nowrap>${forEmail ? '' : bar(epicPct(e))}${epicPct(e)}% (${e.done}/${e.children})</td>
+    <td ${tdr}>${e.dev_open ?? '—'}</td>
+    <td ${tdr}>${e.open_bugs ? `<a href="${base}/issues/?jql=${encodeURIComponent(`parent = ${e.key} AND issuetype = Bug AND statusCategory != Done AND status != Inspection`)}" style="color:#dc2626;font-weight:bold">${e.open_bugs}</a>` : 0}</td></tr>`).join('')
+  const totalPct = tot.children ? Math.round((tot.done / tot.children) * 100) : 0
+  const table = `<table style="border-collapse:collapse;width:100%;font-family:Segoe UI,Arial,sans-serif">
+    <thead><tr><th ${th}>Epic</th><th ${th}>Summary</th><th ${th}>Status</th><th ${th}>Domain</th><th ${th}>Version</th><th ${th}>Children</th><th ${th}>Progress</th><th ${th}>Dev open</th><th ${th}>Open bugs</th></tr></thead>
+    <tbody>${body}</tbody>
+    <tfoot><tr style="font-weight:bold;background:#f3f4f6"><td ${td} colspan="5">Total — ${rows.length} epics</td><td ${tdr}>${tot.children}</td><td ${td}>${totalPct}% (${tot.done}/${tot.children})</td><td ${tdr}>${tot.dev}</td><td ${tdr}>${tot.bugs}</td></tr></tfoot></table>`
+  const head = `<h2 style="font-family:Segoe UI,Arial,sans-serif;margin:0 0 4px">K1-NG Epics report</h2>
+    <p style="font-family:Segoe UI,Arial,sans-serif;color:#555;font-size:12px;margin:0 0 10px">${escHtml(filterText)} · ${new Date().toLocaleString()}</p>
+    <p style="font-family:Segoe UI,Arial,sans-serif;color:#777;font-size:11px;margin:0 0 10px">Dev open = stories/tasks not closed and not yet in Inspection (ready for test). Open bugs = bugs not closed and not yet in Inspection. Progress = closed children / all children.</p>`
+  return { table, head }
+}
+
+function EpicsReport({ rows, base, filterText }) {
+  const [open, setOpen] = useState(false)
+  const [msg, setMsg] = useState('')
+  const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2500) }
+  const stamp = new Date().toISOString().slice(0, 10)
+  const openReport = () => {
+    const { head, table } = epicsReportHtml(rows, base, filterText)
+    const w = window.open('', '_blank')
+    if (!w) return flash('Allow pop-ups for this site')
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>K1-NG Epics report ${stamp}</title>
+      <style>@media print{.noprint{display:none}} body{margin:24px} a{color:#1d4ed8;text-decoration:none}</style></head><body>
+      <div class="noprint" style="margin-bottom:12px"><button onclick="window.print()" style="padding:6px 14px;font-size:13px;cursor:pointer">Print / Save as PDF</button></div>
+      ${head}${table}</body></html>`)
+    w.document.close()
+    setOpen(false)
+  }
+  const downloadCsv = () => {
+    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const lines = [['Epic', 'Summary', 'Status', 'Domain', 'Version', 'Children', 'Done', 'Progress %', 'Dev open', 'Open bugs', 'Ready for test', 'Jira link'].map(q).join(',')]
+    for (const e of rows) lines.push([e.key, e.summary, e.status || '', e.domain, epicVersions(e), e.children, e.done, epicPct(e), e.dev_open ?? '', e.open_bugs || 0, (e.ready_for_test || 0) + (e.bugs_ready_for_test || 0), `${base}/browse/${e.key}`].map(q).join(','))
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })   // BOM so Excel reads Hebrew/UTF-8
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `k1ng-epics-${stamp}.csv`
+    a.click()
+    URL.revokeObjectURL(a.href)
+    setOpen(false)
+  }
+  const copyTable = async () => {
+    const { head, table } = epicsReportHtml(rows, base, filterText, true)
+    const tsv = ['Epic\tSummary\tStatus\tDomain\tVersion\tChildren\tProgress\tDev open\tOpen bugs',
+      ...rows.map(e => [e.key, e.summary, e.status || '', e.domain, epicVersions(e), e.children, `${epicPct(e)}% (${e.done}/${e.children})`, e.dev_open ?? '', e.open_bugs || 0].join('\t'))].join('\n')
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([head + table], { type: 'text/html' }), 'text/plain': new Blob([tsv], { type: 'text/plain' }) })])
+      flash('Copied — paste into Outlook, Teams or Excel')
+    } catch {
+      await navigator.clipboard?.writeText(tsv)
+      flash('Copied as plain text')
+    }
+    setOpen(false)
+  }
+  return (
+    <span className="relative ml-auto">
+      <button className="btn-secondary text-xs px-2.5 py-1 inline-flex items-center gap-1" disabled={!rows.length} onClick={() => setOpen(o => !o)}
+              title="Report of the epics the filters show: Epic, Summary, Domain, Version, Children, Progress, Dev open, Open bugs">
+        <FileText className="h-3.5 w-3.5" />Report ({rows.length})<ChevronDown className="h-3 w-3" />
+      </button>
+      {msg && <span className="absolute right-0 top-8 z-30 whitespace-nowrap text-[11px] bg-green-50 text-green-700 border border-green-200 rounded px-2 py-0.5">{msg}</span>}
+      {open && <>
+        <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+        <div className="absolute right-0 top-8 z-40 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg shadow-xl py-1 text-xs">
+          <button className="w-full text-left px-3 py-2 hover:bg-gray-50 dark:hover:bg-slate-800" onClick={openReport}><b>Open report</b><br /><span className="text-gray-500">New tab — print or save as PDF</span></button>
+          <button className="w-full text-left px-3 py-2 hover:bg-gray-50 dark:hover:bg-slate-800" onClick={downloadCsv}><b>Download for Excel</b><br /><span className="text-gray-500">CSV file with Jira links</span></button>
+          <button className="w-full text-left px-3 py-2 hover:bg-gray-50 dark:hover:bg-slate-800" onClick={copyTable}><b>Copy table</b><br /><span className="text-gray-500">Paste into an email, Teams or Excel</span></button>
+        </div>
+      </>}
+    </span>
+  )
+}
+
 function EpicsCard({ snap, jiraBase, openIssue }) {
   const [eq, setEq] = useState('')
   const [eDom, setEDom] = useState('')
   const [eProg, setEProg] = useState('')
   const [eBugs, setEBugs] = useState('')
+  const [eVer, setEVer] = useState('')
   const [eSort, setESort] = useState('children')
+  const [eStatus, setEStatus] = useState('')
   const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
   const domains = useMemo(() => [...new Set(snap.epics.map(e => e.domain).filter(Boolean))].sort(), [snap])
+  const versions = useMemo(() => (snap.releases || []).map(r => r.version).filter(v => v && v !== '(no fix version)'), [snap])
 
   const filtered = useMemo(() => {
     const t = eq.trim().toLowerCase()
     return snap.epics.filter(e => {
       if (t && !e.key.toLowerCase().includes(t) && !(e.summary || '').toLowerCase().includes(t)) return false
       if (eDom && e.domain !== eDom) return false
+      if (eStatus && e.status !== eStatus) return false
       if (eBugs === 'has' && !(e.open_bugs > 0)) return false
       if (eBugs === 'none' && e.open_bugs > 0) return false
       if (eProg === '100' && e.done < e.children) return false
       if (eProg === 'partial' && (e.done === 0 || e.done >= e.children)) return false
       if (eProg === '0' && e.done > 0) return false
+      if (eVer) {
+        const all = [...(e.versions || []), ...(e.child_versions || [])]
+        if (!all.includes(eVer)) return false
+      }
       return true
     }).slice().sort((a, b) => {
       if (eSort === 'children') return b.children - a.children
       if (eSort === 'bugs') return b.open_bugs - a.open_bugs
+      if (eSort === 'dev') return (b.dev_open || 0) - (a.dev_open || 0)
       if (eSort === 'code') return b.with_code - a.with_code
       if (eSort === 'progress') return (b.done / (b.children || 1)) - (a.done / (a.children || 1))
       return 0
     })
-  }, [snap, eq, eDom, eProg, eBugs, eSort])
+  }, [snap, eq, eDom, eProg, eBugs, eVer, eSort, eStatus])
 
-  const anyFilter = eq || eDom || eProg || eBugs
+  const anyFilter = eq || eDom || eProg || eBugs || eVer || eStatus
+  const statuses = useMemo(() => [...new Set(snap.epics.map(e => e.status).filter(Boolean))].sort(), [snap])
 
   return (
     <Card title={`Epics (${filtered.length}${filtered.length !== snap.epics.length ? ` of ${snap.epics.length}` : ''})`} icon={ListChecks}>
@@ -805,6 +1038,9 @@ function EpicsCard({ snap, jiraBase, openIssue }) {
         <select className={sel} value={eDom} onChange={e => setEDom(e.target.value)}>
           <option value="">All domains</option>{domains.map(d => <option key={d}>{d}</option>)}
         </select>
+        <select className={sel} value={eStatus} onChange={e => setEStatus(e.target.value)}>
+          <option value="">Any Jira status</option>{statuses.map(x => <option key={x}>{x}</option>)}
+        </select>
         <select className={sel} value={eProg} onChange={e => setEProg(e.target.value)}>
           <option value="">Any progress</option>
           <option value="100">100% done</option>
@@ -816,29 +1052,43 @@ function EpicsCard({ snap, jiraBase, openIssue }) {
           <option value="has">Has open bugs</option>
           <option value="none">No open bugs</option>
         </select>
+        <select className={sel} value={eVer} onChange={e => setEVer(e.target.value)}>
+          <option value="">Any version</option>
+          {versions.map(v => <option key={v} value={v}>{v}</option>)}
+        </select>
         <select className={sel} value={eSort} onChange={e => setESort(e.target.value)}>
           <option value="children">Sort: most children</option>
           <option value="bugs">Sort: most open bugs</option>
+          <option value="dev">Sort: most dev open</option>
           <option value="code">Sort: most with code</option>
           <option value="progress">Sort: progress</option>
         </select>
         {anyFilter && (
           <button className="text-xs text-gray-400 hover:text-red-500 underline"
-                  onClick={() => { setEq(''); setEDom(''); setEProg(''); setEBugs('') }}>
+                  onClick={() => { setEq(''); setEDom(''); setEProg(''); setEBugs(''); setEVer(''); setEStatus('') }}>
             Clear
           </button>
         )}
+        <EpicsReport rows={filtered} base={jiraBase}
+          filterText={[eq && `search “${eq}”`, eDom && `domain ${eDom}`, eStatus && `status ${eStatus}`,
+            eProg && { 100: '100% done', partial: 'partially done', 0: 'not started' }[eProg],
+            eBugs && (eBugs === 'has' ? 'has open bugs' : 'no open bugs'), eVer && `version ${eVer}`].filter(Boolean).join(' · ')
+            || `All ${snap.epics.length} epics`} />
       </div>
       <Table max={480} onRow={(i) => openIssue(filtered[i].key)}
              columns={[
-               'Epic', 'Summary', 'Domain',
+               'Epic', 'Summary',
+               { label: 'Status', tip: 'The Epic’s own status in Jira' },
+               'Domain',
+               { label: 'Version', tip: 'Fix version(s) assigned to this Epic in Jira. Child versions shown when the Epic itself has none.' },
                { label: 'Children', tip: 'Total child tickets (Stories, Tasks, Bugs) linked to this Epic' },
                { label: 'Progress',  tip: 'Jira completion — green = Done, blue = In progress, gray = To do' },
                { label: 'Code',      tip: 'Children with at least one MR merged to main. Example: 69/85 means 69 of the 85 child tickets have merged code.' },
                { label: 'Tests',     tip: 'Children whose MRs included test file changes. A child counts only if its linked merge request touched a test file.' },
                { label: 'Validated', tip: 'Children with a passing Playwright Lab run on the target environment.' },
                { label: 'QA',        tip: 'Overall Epic readiness: No merge → No tests → Not deployed → Not validated → Partial → Ready' },
-               { label: 'Open bugs', tip: 'Bug tickets linked to this Epic that are not yet Done' },
+               { label: 'Dev open', tip: 'Stories and tasks of this Epic still with dev: not closed and not yet in Inspection (ready for test). The small number is how many are already in Inspection.' },
+               { label: 'Open bugs', tip: 'Bugs of this Epic still with dev: not closed and not yet in Inspection. +N RFT = bugs already in Inspection (ready for test). Click for the list.' },
                { label: 'Run tests', tip: 'Generate a combined Playwright validation script for all children of this Epic that have test file changes, then start a Lab run' },
                '',
              ]}
@@ -846,10 +1096,21 @@ function EpicsCard({ snap, jiraBase, openIssue }) {
                const qa = epicQaReadiness(e)
                const tone = qa.level === 'green' ? 'green' : qa.level === 'amber' ? 'amber' : qa.level === 'red' ? 'red' : 'default'
                const ctx = `Epic ${e.key}: ${e.summary}\nDomain: ${e.domain} | Children: ${e.children} | Done: ${e.done}\nCode: ${e.with_code}/${e.children} | Tests: ${e.tests ?? 0}/${e.children} | Validated: ${e.validated ?? 0}/${e.children}\nOpen bugs: ${e.open_bugs} | QA readiness: ${qa.label} (${qa.tip})`
+               const verDisplay = (e.versions || []).length > 0 ? e.versions : (e.child_versions || [])
                return [
                  <JiraLink k={e.key} base={jiraBase} />,
                  <span className="line-clamp-2">{e.summary}</span>,
-                 e.domain, e.children,
+                 <span className="whitespace-nowrap"><Pill tone={catTone(e.category)}>{e.status || '—'}</Pill></span>,
+                 e.domain,
+                 <span className="text-xs" title={(e.child_versions || []).length > 0 ? `Child versions: ${e.child_versions.join(', ')}` : ''}>
+                   {verDisplay.length > 0
+                     ? verDisplay.map((v, i) => (
+                         <button key={v} className="text-brand-600 dark:text-brand-300 hover:underline font-mono leading-tight block"
+                                 onClick={ev => { ev.stopPropagation(); setEVer(v) }}>{v}</button>
+                       ))
+                     : <span className="text-gray-400">—</span>}
+                 </span>,
+                 e.children,
                  <ProgressBar done={e.done} progress={0} todo={e.children - e.done} />,
                  e.with_code > 0
                    ? <Pill tone={e.with_code === e.children ? 'green' : 'amber'}>{e.with_code}/{e.children}</Pill>
@@ -863,7 +1124,12 @@ function EpicsCard({ snap, jiraBase, openIssue }) {
                                       : <Pill tone="red">0/{e.children}</Pill>)
                    : '—',
                  <span title={qa.tip}><Pill tone={tone}>{qa.label}</Pill></span>,
-                 e.open_bugs ? <Pill tone="red">{e.open_bugs}</Pill> : 0,
+                 e.dev_open == null ? '—' : (
+                   <span className="inline-flex items-center gap-1 whitespace-nowrap" title={`${e.dev_open} stories/tasks still with dev · ${e.ready_for_test ?? 0} in Inspection (ready for test)`}>
+                     {e.dev_open ? <Pill tone="amber">{e.dev_open}</Pill> : <span className="text-gray-400">0</span>}
+                     {e.ready_for_test > 0 && <span className="text-[10px] text-blue-600">+{e.ready_for_test} RFT</span>}
+                   </span>),
+                 <EpicBugs epic={e} base={jiraBase} />,
                  <RunEpicButton epicKey={e.key} testsCount={e.tests ?? 0} />,
                  <span className="flex gap-1.5">
                    <SendToSlack context={ctx} title={`${e.key}: ${e.summary.slice(0, 60)}`} />
@@ -872,6 +1138,22 @@ function EpicsCard({ snap, jiraBase, openIssue }) {
                ]
              })} />
     </Card>
+  )
+}
+
+// Epics column of the Releases table: epics whose own Jira fix version is this release (a link to them in Jira),
+// plus epics that only reach the release through their children.
+function ReleaseEpics({ r, snap, base }) {
+  if (r.version === '(no fix version)') return <span className="text-gray-400">—</span>
+  const own = (snap.epics || []).filter(e => (e.versions || []).includes(r.version)).length
+  const viaKids = (snap.epics || []).filter(e => !(e.versions || []).includes(r.version) && (e.child_versions || []).includes(r.version)).length
+  const jql = `project = ${snap.project || 'K1NG'} AND issuetype = Epic AND fixVersion = "${r.version}" ORDER BY key DESC`
+  return (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+      <a href={jqlUrl(base, jql)} target="_blank" rel="noreferrer" className="text-brand-600 hover:underline inline-flex items-center gap-0.5"
+         title={`Open in Jira: the epics whose fix version is ${r.version}`}>{own}<ExternalLink className="h-3 w-3" /></a>
+      {viaKids > 0 && <span className="text-[10px] text-gray-500" title={`${viaKids} more epics have no fix version ${r.version} themselves, but have child tickets in it`}>+{viaKids} via children</span>}
+    </span>
   )
 }
 
@@ -936,8 +1218,8 @@ function Trace({ snap, jiraBase, openIssue }) {
     <div className="space-y-4">
       <Card title="Releases (Jira fix versions) — requirement → code → environment → validation" icon={Rocket}
             right={<label className="text-xs flex items-center gap-1"><input type="checkbox" checked={hideBacklog} onChange={e => setHideBacklog(e.target.checked)} />hide backlog</label>}>
-        <Table max={360} columns={['Version', 'Tickets', 'Jira progress', 'With code', 'On env', 'Validated', 'Open bugs', '', '']}
-               rows={releases.map(r => [<b>{r.version}</b>, r.total, <ProgressBar done={r.done} progress={r.in_progress} todo={r.todo} />,
+        <Table max={360} columns={['Version', 'Epics', 'Tickets', 'Jira progress', 'With code', 'On env', 'Validated', 'Open bugs', '', '']}
+               rows={releases.map(r => [<b>{r.version}</b>, <ReleaseEpics r={r} snap={snap} base={jiraBase} />, r.total, <ProgressBar done={r.done} progress={r.in_progress} todo={r.todo} />,
                  `${r.with_code} (${pct(r.with_code, r.total)})`, `${r.deployed} (${pct(r.deployed, r.total)})`, r.validated,
                  r.open_bugs ? <Pill tone="red">{r.open_bugs}</Pill> : 0,
                  <button className="text-brand-600 hover:underline" onClick={() => { setVersion(r.version === '(no fix version)' ? '' : r.version); setCat('') }}>tickets</button>,
@@ -1238,20 +1520,257 @@ function UxForIssue({ snap, issueKey, parentKey }) {
 
 // ---------------------------------------------------------------- domains
 
+const GRADE_TONE = { strong: 'green', adequate: 'amber', thin: 'amber', missing: 'red' }
+const REC_TYPE_LABEL = { manual_test: '🧪 Manual', automation: '🤖 Automation', jira: '📋 Jira' }
+
+function CreateTestButton({ rec, domain }) {
+  const qc = useQueryClient()
+  const [state, setState] = useState('idle') // idle | form | saving | done | error
+  const TYPE_MAP = { manual_test: 'manual', automation: 'ui-e2e', jira: 'manual' }
+  const [form, setForm] = useState(null)
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
+  const inp = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs w-full'
+  const sel = inp
+
+  function open() {
+    setForm({
+      name: rec.action.slice(0, 140),
+      test_type: TYPE_MAP[rec.type] || 'manual',
+      area: '',
+      domain,
+      priority: rec.priority,
+      description: rec.detail,
+      jira_key: '',
+    })
+    setState('form')
+  }
+
+  async function save() {
+    setState('saving')
+    try {
+      await post('/tests/recommendations', form)
+      qc.invalidateQueries({ queryKey: ['ng-recs'] })
+      setState('done')
+    } catch { setState('error') }
+  }
+
+  if (state === 'done') return <span className="text-xs text-green-600 dark:text-green-400 font-medium">✓ Added to QA Recommendations</span>
+
+  if (state === 'idle') return (
+    <button onClick={open}
+            className="mt-1 text-xs text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-0.5">
+      <span>+</span> Create Test
+    </button>
+  )
+
+  return (
+    <div className="mt-2 p-2.5 border border-purple-200 dark:border-purple-700 rounded-lg bg-purple-50 dark:bg-purple-900/20 space-y-2 text-xs">
+      <p className="font-semibold text-purple-800 dark:text-purple-300">New QA Recommended Test</p>
+      <div className="grid grid-cols-2 gap-1.5">
+        <div className="col-span-2">
+          <label className="text-[10px] text-gray-500 block mb-0.5">Test name *</label>
+          <input className={inp} value={form.name} onChange={e => set('name', e.target.value)} />
+        </div>
+        <div>
+          <label className="text-[10px] text-gray-500 block mb-0.5">Type</label>
+          <select className={sel} value={form.test_type} onChange={e => set('test_type', e.target.value)}>
+            <option value="ui-e2e">UI e2e (Playwright)</option>
+            <option value="api-e2e">API e2e</option>
+            <option value="unit">Unit / integration</option>
+            <option value="manual">Manual</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-[10px] text-gray-500 block mb-0.5">Priority</label>
+          <select className={sel} value={form.priority} onChange={e => set('priority', e.target.value)}>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-[10px] text-gray-500 block mb-0.5">Area / module</label>
+          <input className={inp} value={form.area} onChange={e => set('area', e.target.value)} placeholder="e.g. cameras, ptz" />
+        </div>
+        <div>
+          <label className="text-[10px] text-gray-500 block mb-0.5">Jira key (optional)</label>
+          <input className={inp} value={form.jira_key} onChange={e => set('jira_key', e.target.value)} placeholder="K1NG-1234" />
+        </div>
+        <div className="col-span-2">
+          <label className="text-[10px] text-gray-500 block mb-0.5">What to test</label>
+          <textarea className={inp + ' resize-none'} rows={2} value={form.description} onChange={e => set('description', e.target.value)} />
+        </div>
+      </div>
+      {state === 'error' && <p className="text-red-500">Failed to save — try again</p>}
+      <div className="flex gap-2">
+        <button onClick={save} disabled={!form.name || state === 'saving'}
+                className="px-3 py-1 bg-purple-600 text-white rounded text-xs hover:bg-purple-700 disabled:opacity-50">
+          {state === 'saving' ? 'Saving…' : 'Save'}
+        </button>
+        <button onClick={() => setState('idle')}
+                className="px-3 py-1 border border-gray-300 dark:border-slate-600 rounded text-xs hover:bg-gray-50 dark:hover:bg-slate-700">
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function DomainAnalysisPanel({ result, loading, error }) {
+  if (loading) return (
+    <div className="p-4 flex items-center gap-2 text-sm text-gray-500">
+      <Loader2 className="h-4 w-4 animate-spin" /> Analysing domain — this may take 15–30 s…
+    </div>
+  )
+  if (error) return <div className="p-4 text-sm text-red-500">{error}</div>
+  if (!result) return null
+  const { bug_analysis: ba, e2e_coverage: ec, coverage_gaps: gaps, recommendations: recs } = result
+  return (
+    <div className="border-t border-brand-200 dark:border-brand-800 bg-brand-50/40 dark:bg-slate-800/60 p-4 space-y-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Bugs */}
+        <div className="space-y-2 min-w-0 overflow-hidden break-words">
+          <p className="font-semibold text-sm flex items-center gap-1.5">
+            <span className="text-red-500">🐛</span> Bug Analysis
+            <Pill tone="red">{result.open_bugs_count} open</Pill>
+          </p>
+          <p className="text-xs text-gray-600 dark:text-gray-300">{ba.summary}</p>
+          {ba.themes.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {ba.themes.map((t, i) => <Pill key={i} tone="default">{t}</Pill>)}
+            </div>
+          )}
+          {ba.critical_bugs.length > 0 && (
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">Critical:</p>
+              {ba.critical_bugs.map(b => (
+                <p key={b.key} className="text-xs text-gray-600 dark:text-gray-300">
+                  <span className="font-mono text-brand-600 dark:text-brand-300">{b.key}</span> — {b.reason}
+                </p>
+              ))}
+            </div>
+          )}
+          {ba.patterns && <p className="text-xs text-gray-500 italic">{ba.patterns}</p>}
+        </div>
+
+        {/* E2E Coverage */}
+        <div className="space-y-2 min-w-0 overflow-hidden break-words">
+          <p className="font-semibold text-sm flex items-center gap-1.5">
+            <span>🎯</span> E2E Coverage
+            <Pill tone={GRADE_TONE[ec.grade] || 'default'}>{ec.grade} · {result.e2e_test_count} tests</Pill>
+          </p>
+          <p className="text-xs text-gray-600 dark:text-gray-300">{ec.what_is_covered}</p>
+          {ec.covered_flows.length > 0 && (
+            <ul className="text-xs text-gray-500 dark:text-gray-400 list-disc list-inside space-y-0.5">
+              {ec.covered_flows.map((f, i) => <li key={i}>{f}</li>)}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Coverage Gaps */}
+        <div className="space-y-2 min-w-0 overflow-hidden break-words">
+          <p className="font-semibold text-sm flex items-center gap-1.5">
+            <span className="text-amber-500">⚠️</span> Coverage Gaps
+          </p>
+          <ul className="text-xs text-gray-600 dark:text-gray-300 space-y-1">
+            {gaps.map((g, i) => (
+              <li key={i} className="flex gap-1.5">
+                <span className="text-amber-400 flex-shrink-0">•</span>{g}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* Recommendations */}
+        <div className="space-y-2 min-w-0 overflow-hidden break-words">
+          <p className="font-semibold text-sm flex items-center gap-1.5">
+            <span className="text-green-500">✅</span> Recommendations
+          </p>
+          <div className="space-y-2">
+            {recs.map((r, i) => (
+              <div key={i} className={`rounded p-2 text-xs space-y-0.5 ${r.priority === 'high' ? 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800' : r.priority === 'medium' ? 'bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800' : 'bg-gray-50 dark:bg-slate-700 border border-gray-200 dark:border-slate-600'}`}>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-medium">{r.action}</span>
+                  <Pill tone={r.priority === 'high' ? 'red' : r.priority === 'medium' ? 'amber' : 'default'}>{r.priority}</Pill>
+                  <span className="text-gray-400">{REC_TYPE_LABEL[r.type] || r.type}</span>
+                </div>
+                <p className="text-gray-500 dark:text-gray-400">{r.detail}</p>
+                <CreateTestButton rec={r} domain={result.domain} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <p className="text-[10px] text-gray-400">Generated {result.generated_at ? new Date(result.generated_at).toLocaleString() : ''}</p>
+    </div>
+  )
+}
+
+function DomainRowAnalyzable({ d, toAdvisor }) {
+  const [open, setOpen] = useState(false)
+  const [result, setResult] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
+
+  async function analyze() {
+    setOpen(o => !o)
+    if (result || loading) return
+    setLoading(true); setError(null)
+    try {
+      const r = await post('/ai/domain-analysis', { domain: d.domain })
+      setResult(r)
+    } catch (e) {
+      setError(String(e.message || e))
+    } finally { setLoading(false) }
+  }
+
+  const tone = d.risk_level === 'high' ? 'red' : d.risk_level === 'medium' ? 'amber' : 'green'
+  return (
+    <div className={`border border-gray-100 dark:border-slate-700 rounded-lg overflow-hidden mb-1.5 ${open ? 'ring-1 ring-brand-400 dark:ring-brand-600' : ''}`}>
+      <div className="grid gap-x-3 items-center px-3 py-2 hover:bg-gray-50 dark:hover:bg-slate-800/50 cursor-pointer text-sm"
+           style={{ gridTemplateColumns: '140px 180px 90px 100px 60px 60px 60px 70px 80px 1fr auto' }}
+           onClick={analyze}>
+        <span className="font-semibold truncate">{d.domain}</span>
+        <RiskBar value={d.risk} level={d.risk_level} />
+        <span className="text-xs text-gray-500">{d.changes_30d} / {d.changes_14d}</span>
+        <span className="text-xs text-gray-500">{d.test_share == null ? '—' : `${Math.round(d.test_share * 100)}%`}</span>
+        <span className="text-xs">{fmtN(d.ui_tests)}</span>
+        <span className="text-xs">{fmtN(d.api_cases)}</span>
+        <span className="text-xs">{fmtN(d.unit_cases)}</span>
+        <span>{d.open_bugs ? <Pill tone="red">{d.open_bugs}</Pill> : <span className="text-xs text-gray-400">0</span>}</span>
+        <span className="text-xs text-gray-500">{d.open_issues || 0}</span>
+        <span className="text-xs text-gray-400 truncate" title={d.reasons.join('; ')}>{d.reasons.slice(0, 2).join('; ') || '—'}</span>
+        <button
+          className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-colors ${open ? 'bg-brand-600 text-white' : 'bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-300 border border-brand-200 dark:border-brand-700 hover:bg-brand-100 dark:hover:bg-brand-800/40'}`}
+          onClick={e => { e.stopPropagation(); analyze() }}>
+          {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          {loading ? 'Analysing…' : open ? 'Close' : 'Analyze'}
+        </button>
+      </div>
+      {open && <DomainAnalysisPanel result={result} loading={loading} error={error} />}
+    </div>
+  )
+}
+
 function Domains({ snap, toAdvisor }) {
   return (
     <div className="space-y-4">
       <Card title="QA risk by domain" icon={ShieldAlert}>
-        <Table max={700} columns={['Domain', 'Risk', 'Merges 30d / 14d', 'Merges touching tests', 'UI e2e', 'API e2e', 'Unit', 'Open bugs', 'Open tickets', 'Not on env', 'Not validated', 'Why', '']}
-               rows={snap.domains.map(d => [<b>{d.domain}</b>, <RiskBar value={d.risk} level={d.risk_level} />,
-                 `${d.changes_30d} / ${d.changes_14d}`, d.test_share == null ? '—' : `${Math.round(d.test_share * 100)}%`,
-                 fmtN(d.ui_tests), fmtN(d.api_cases), fmtN(d.unit_cases),
-                 d.open_bugs ? <Pill tone="red">{d.open_bugs}</Pill> : 0, d.open_issues, d.undeployed || 0, d.not_validated || 0,
-                 <span className="text-gray-600 dark:text-slate-400">{d.reasons.join('; ') || '—'}</span>,
-                 <button className="text-brand-600 hover:underline whitespace-nowrap" onClick={() => toAdvisor({ domain: d.domain })}>Ask AI</button>])} />
+        {/* Header row */}
+        <div className="grid gap-x-3 px-3 py-1.5 text-xs font-medium text-gray-500 dark:text-slate-400 border-b border-gray-100 dark:border-slate-700 mb-1"
+             style={{ gridTemplateColumns: '140px 180px 90px 100px 60px 60px 60px 70px 80px 1fr auto' }}>
+          <span>Domain</span><span>Risk</span><span>Merges 30d/14d</span><span>Test share</span>
+          <span>UI e2e</span><span>API e2e</span><span>Unit</span><span>Open bugs</span><span>Open tickets</span>
+          <span>Why</span><span></span>
+        </div>
+        {snap.domains.map(d => <DomainRowAnalyzable key={d.domain} d={d} toAdvisor={toAdvisor} />)}
         <p className="text-xs text-gray-500 mt-2">
           Domains come from the paths each MR changed (libs/&lt;scope&gt;, web pages, connectors…) and, for tickets without code, from their wording.
           The risk score adds open bugs, churn in the last 14 days, merges that changed no test, thin e2e coverage, undeployed and unvalidated work.
+          Click <b>Analyze</b> on any row for a full AI breakdown — bugs, E2E scenarios covered, gaps and recommendations.
         </p>
       </Card>
     </div>
@@ -1378,7 +1897,90 @@ function AddRecommendationForm({ onAdd, onCancel }) {
   )
 }
 
-function QARecommendations({ jiraBase }) {
+function RecCard({ r, updM, delM, jiraBase, toLab }) {
+  const [editingNote, setEditingNote] = useState(false)
+  const [noteText, setNoteText] = useState(r.description || '')
+  const typeLabel = { 'ui-e2e': 'UI e2e', 'api-e2e': 'API e2e', unit: 'Unit', manual: 'Manual' }
+
+  function saveNote() {
+    updM.mutate({ id: r.id, data: { description: noteText } })
+    setEditingNote(false)
+  }
+
+  function handleCreateAutomation() {
+    const script = `import { test, expect } from '@playwright/test'
+
+// Auto-generated from QA recommendation: ${r.name}
+// Area: ${r.area || 'general'} | Priority: ${r.priority}
+// ${r.description ? '// ' + r.description : ''}
+
+test('${r.name}', async ({ page }) => {
+  // TODO: implement the test steps
+  await page.goto('/')
+
+})
+`
+    toLab({ name: r.name, script, issue_key: r.jira_key || undefined })
+  }
+
+  return (
+    <div className="border border-gray-200 dark:border-slate-700 rounded p-2 text-xs">
+      <div className="flex items-start gap-2 flex-wrap">
+        <Pill tone="purple">QA</Pill>
+        <Pill tone={priTone(r.priority)}>{r.priority}</Pill>
+        <Pill tone="gray">{typeLabel[r.test_type] || r.test_type}</Pill>
+        <Pill tone={recTone(r.status)}>{r.status}</Pill>
+        {r.area && <Pill tone="gray">{r.area}</Pill>}
+        {r.jira_key && <JiraLink k={r.jira_key} base={jiraBase} />}
+        <span className="flex-1 font-medium text-gray-800 dark:text-gray-200">{r.name}</span>
+        <div className="flex items-center gap-1 ml-auto">
+          {r.test_type === 'ui-e2e' && toLab && (
+            <button onClick={handleCreateAutomation}
+                    className="flex items-center gap-0.5 text-brand-600 dark:text-brand-400 hover:underline font-medium"
+                    title="Open in Playwright Lab">
+              <Play className="h-3 w-3" /> Create Automation
+            </button>
+          )}
+          <button onClick={() => { setNoteText(r.description || ''); setEditingNote(e => !e) }}
+                  className={`${editingNote || r.description ? 'text-brand-500' : 'text-gray-400'} hover:text-brand-600 dark:hover:text-brand-400 transition-colors`}
+                  title="Add / edit note">
+            <MessageSquare className="h-3.5 w-3.5" />
+          </button>
+          {r.status !== 'done' && (
+            <button onClick={() => updM.mutate({ id: r.id, data: { status: r.status === 'suggested' ? 'in-progress' : 'done' } })}
+                    className="text-gray-400 hover:text-green-600 dark:hover:text-green-400 transition-colors" title="Advance status">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button onClick={() => { if (window.confirm('Delete this recommendation?')) delM.mutate(r.id) }}
+                  className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors" title="Delete">
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+      {/* note display */}
+      {!editingNote && r.description && (
+        <p className="mt-1 text-gray-500 dark:text-gray-400 italic cursor-pointer" onClick={() => { setNoteText(r.description || ''); setEditingNote(true) }}>
+          {r.description}
+        </p>
+      )}
+      {/* inline note editor */}
+      {editingNote && (
+        <div className="mt-1.5 space-y-1">
+          <textarea rows={2} value={noteText} onChange={e => setNoteText(e.target.value)}
+                    placeholder="Add a note or comment…"
+                    className="w-full border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs resize-none" />
+          <div className="flex gap-1.5">
+            <button onClick={saveNote} className="px-2 py-0.5 bg-brand-600 text-white rounded text-xs hover:bg-brand-700">Save</button>
+            <button onClick={() => setEditingNote(false)} className="px-2 py-0.5 border border-gray-300 dark:border-slate-600 rounded text-xs hover:bg-gray-50 dark:hover:bg-slate-700">Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function QARecommendations({ jiraBase, toLab }) {
   const qc = useQueryClient()
   const recQ = useQuery({ queryKey: ['ng-recs'], queryFn: () => get('/tests/recommendations') })
   const [adding, setAdding] = useState(false)
@@ -1396,7 +1998,6 @@ function QARecommendations({ jiraBase }) {
   })
 
   const recs = recQ.data?.recommendations || []
-  const typeLabel = { 'ui-e2e': 'UI e2e', 'api-e2e': 'API e2e', unit: 'Unit', manual: 'Manual' }
 
   return (
     <Card title="QA Recommended Tests" icon={ClipboardList}
@@ -1405,32 +2006,7 @@ function QARecommendations({ jiraBase }) {
       {!recs.length && !adding && <p className="text-xs text-gray-500 py-2">No QA recommendations yet. Click Add to suggest a test the R&amp;D automation doesn&apos;t cover.</p>}
       {!!recs.length && (
         <div className="space-y-2">
-          {recs.map(r => (
-            <div key={r.id} className="border border-gray-200 dark:border-slate-700 rounded p-2 text-xs">
-              <div className="flex items-start gap-2 flex-wrap">
-                <Pill tone="purple">QA</Pill>
-                <Pill tone={priTone(r.priority)}>{r.priority}</Pill>
-                <Pill tone="gray">{typeLabel[r.test_type] || r.test_type}</Pill>
-                <Pill tone={recTone(r.status)}>{r.status}</Pill>
-                {r.area && <Pill tone="gray">{r.area}</Pill>}
-                {r.jira_key && <JiraLink k={r.jira_key} base={jiraBase} />}
-                <span className="flex-1 font-medium text-gray-800 dark:text-gray-200">{r.name}</span>
-                <div className="flex gap-1 ml-auto">
-                  {r.status !== 'done' && (
-                    <button onClick={() => updM.mutate({ id: r.id, data: { status: r.status === 'suggested' ? 'in-progress' : 'done' } })}
-                            className="text-gray-400 hover:text-green-600 dark:hover:text-green-400 transition-colors" title="Advance status">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                  <button onClick={() => { if (window.confirm('Delete this recommendation?')) delM.mutate(r.id) }}
-                          className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-colors" title="Delete">
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-              {r.description && <p className="mt-1 text-gray-500 dark:text-gray-400 italic">{r.description}</p>}
-            </div>
-          ))}
+          {recs.map(r => <RecCard key={r.id} r={r} updM={updM} delM={delM} jiraBase={jiraBase} toLab={toLab} />)}
         </div>
       )}
     </Card>
@@ -1749,7 +2325,7 @@ function PlanCoveragePanel({ plan, jiraBase }) {
   )
 }
 
-function Tests({ snap, jiraBase }) {
+function Tests({ snap, jiraBase, toLab }) {
   const t = snap.tests || {}
   const plan = t.plan || {}
   const ci = t.ci || []
@@ -1809,7 +2385,7 @@ function Tests({ snap, jiraBase }) {
       </div>
 
       {/* ── QA Recommendations ── */}
-      <QARecommendations jiraBase={jiraBase} />
+      <QARecommendations jiraBase={jiraBase} toLab={toLab} />
 
       {/* ── UI e2e by area ── */}
       <Card title="UI e2e by area" icon={PlayCircle}>
@@ -1856,7 +2432,7 @@ function Environment({ snap }) {
               <p>Product {v.product} · release <b>{v.release}</b> · version <b>{v.version}</b></p>
               <p>git <span className="font-mono">{v.gitSha}</span></p>
               <p>built {when(v.builtAt)} · checked {ago(cur.checked_at)}{cur.uptime_s ? ` · up ${Math.round(cur.uptime_s / 3600)} h` : ''}</p>
-              {snap?.repo?.heads?.main && <p>main head <span className="font-mono">{short(snap.repo.heads.main[0])}</span> — {snap.repo.main_ahead_of_deployed ?? '?'} commits not deployed</p>}
+              {snap?.repo?.heads && <p>{snap.repo.tracked_branch || 'main'} head <span className="font-mono">{short((snap.repo.heads[snap.repo.tracked_branch] || snap.repo.heads.main || [])[0])}</span> — {snap.repo.main_ahead_of_deployed ?? '?'} commits on main not in deployment</p>}
             </div>
             <div>
               <Table max={200} columns={['Endpoint', 'Status', 'ms']} rows={Object.entries(cur.endpoints || {}).map(([p, e]) => [p, e.status ?? <Pill tone="red">{e.error || 'error'}</Pill>, e.ms])} />
@@ -1940,7 +2516,7 @@ function FailureExplanation({ run, onApplyScript, autoRef }) {
               <p className="font-medium">Suggested script fix</p>
               {x.fix_explanation && <p>{x.fix_explanation}</p>}
               <div className="flex gap-2">
-                <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => onApplyScript(x.fixed_script)}><Wand2 className="h-3 w-3" />Load the fixed script</button>
+                <button className="btn-primary text-xs flex items-center gap-1" onClick={() => onApplyScript(x.fixed_script)}><Wand2 className="h-3 w-3" />Load the fixed script</button>
                 <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => copy('script', x.fixed_script)}><Copy className="h-3 w-3" />{copied === 'script' ? 'Copied' : 'Copy'}</button>
               </div>
             </div>
@@ -1959,6 +2535,169 @@ function FailureExplanation({ run, onApplyScript, autoRef }) {
   )
 }
 
+function FullPlanPanel({ script, kind, ticketsCovered }) {
+  const [open, setOpen] = useState(false)
+  const lines = script ? script.split('\n') : []
+  const steps = lines.reduce((acc, line) => {
+    const m = line.match(/\/\/\s*(K1NG-\d[\d\w,/ ]+?(?=\s+\w))/)
+    if (m) acc.push({ ticket: m[1].trim(), line })
+    return acc
+  }, [])
+  const stepRe = /await step\(['"`]([^'"`]+)['"`]/g
+  const stepNames = []
+  let sm
+  while ((sm = stepRe.exec(script)) !== null) stepNames.push(sm[1])
+
+  return (
+    <div className="border border-indigo-200 dark:border-indigo-700 rounded">
+      <button
+        onClick={() => setOpen(v => !v)}
+        className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded transition-colors">
+        <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+        <span className="flex-1 text-left">
+          Show full plan — {stepNames.length} test step{stepNames.length !== 1 ? 's' : ''}
+          {kind === 'epic' && ticketsCovered?.length ? ` across ${ticketsCovered.length} tickets` : ''}
+        </span>
+        <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="border-t border-indigo-200 dark:border-indigo-700 p-3 space-y-3">
+          {stepNames.length > 0 && (
+            <div>
+              <p className="text-xs font-semibold text-gray-600 dark:text-slate-400 mb-1.5">Planned steps</p>
+              <ol className="space-y-1">
+                {stepNames.map((s, i) => {
+                  const ticketMatch = s.match(/^(K1NG-[\d]+(?:\/K1NG-\d+)*)/i)
+                  const label = ticketMatch ? s.replace(ticketMatch[0], '').trim() : s
+                  return (
+                    <li key={i} className="flex items-start gap-2 text-xs">
+                      <span className="shrink-0 w-5 h-5 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 flex items-center justify-center text-[10px] font-bold">{i + 1}</span>
+                      <span className="flex-1">
+                        {ticketMatch && <code className="text-[10px] bg-gray-100 dark:bg-slate-800 px-1 rounded mr-1 font-mono">{ticketMatch[0]}</code>}
+                        {label || s}
+                      </span>
+                    </li>
+                  )
+                })}
+              </ol>
+            </div>
+          )}
+          <details className="text-xs">
+            <summary className="cursor-pointer text-gray-500 dark:text-slate-400 hover:text-gray-700 select-none">View raw script</summary>
+            <pre className="mt-2 bg-slate-950 text-slate-200 text-[11px] rounded p-2 max-h-96 overflow-auto whitespace-pre-wrap">{script}</pre>
+          </details>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ---- After a Lab run on a ticket: its Jira status, the status change (explicit, confirmed) and the Slack update
+function TicketStatusPanel({ run, jiraBase }) {
+  const key = run.issue_key
+  const qc = useQueryClient()
+  const st = useQuery({ queryKey: ['ng-jira-status', key], queryFn: () => get(`/jira/issue/${key}/status`) })
+  const chans = useQuery({ queryKey: ['ng-slack-channels'], queryFn: () => get('/slack/channels'), staleTime: 600000 })
+  const [tid, setTid] = useState('')
+  const [comment, setComment] = useState(true)
+  const [toSlack, setToSlack] = useState(true)
+  const [channel, setChannel] = useState(() => localStorage.getItem('ng-lab-slack-channel') || '')
+  const [note, setNote] = useState('')
+  const [done, setDone] = useState(null)   // {status, slack}
+  const passed = run.status === 'passed'
+  const steps = run.result?.steps || []
+  const okN = steps.filter(s => s.ok).length
+  const failedNames = steps.filter(s => !s.ok).map(s => s.name)
+  const trans = st.data?.transitions || []
+  const suggested = useMemo(() => {
+    if (!trans.length) return null
+    // K1NG: Inspection → Customs (QA passed) → Cleared → Done; never suggest Deleted
+    const by = (re) => trans.find(t => re.test(t.to_status || t.name))
+    return passed ? (by(/^customs$/i) || by(/^cleared$/i) || by(/^done$/i) || null)
+                  : (by(/under construction/i) || null)
+  }, [trans, passed])
+  useEffect(() => { if (!tid && suggested) setTid(String(suggested.id)) }, [suggested]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (channel) localStorage.setItem('ng-lab-slack-channel', channel) }, [channel])
+  const chosen = trans.find(t => String(t.id) === String(tid))
+  const before = st.data?.status || '?'
+
+  const message = (after) => [
+    `${passed ? ':white_check_mark:' : ':x:'} *${key}* — ${st.data?.summary || run.name}`,
+    `Tested on k1-ng-dev (Playwright Lab run #${run.id}): *${run.status}* — ${okN}/${steps.length} steps passed.`,
+    ...(failedNames.length ? [`Failed: ${failedNames.slice(0, 4).join('; ')}${failedNames.length > 4 ? ` (+${failedNames.length - 4})` : ''}`] : []),
+    `Jira status: ${after && after !== before ? `${before} → *${after}*` : `*${before}*`}`,
+    ...(note.trim() ? [note.trim()] : []),
+    `${jiraBase}/browse/${key}`,
+  ].join('\n')
+  const jiraComment = (after) => `QA Hub — Playwright Lab run #${run.id} on k1-ng-dev: ${run.status}, ${okN}/${steps.length} steps passed.`
+    + (failedNames.length ? `\nFailed steps: ${failedNames.join('; ')}` : '') + `\nStatus: ${before} → ${after}.` + (note.trim() ? `\n${note.trim()}` : '')
+
+  const slack = useMutation({ mutationFn: (text) => post('/slack/send', { channel_id: channel, text }) })
+  const move = useMutation({
+    mutationFn: async () => {
+      const after = chosen.to_status || chosen.name
+      const r = await post(`/jira/issue/${key}/transition`, { transition_id: chosen.id, comment: comment ? jiraComment(after) : '' })
+      let slackOk = false
+      if (toSlack && channel) { await post('/slack/send', { channel_id: channel, text: message(r.status) }); slackOk = true }
+      return { status: r.status, slack: slackOk }
+    },
+    onSuccess: (x) => { setDone(x); qc.invalidateQueries({ queryKey: ['ng-jira-status', key] }) },
+  })
+  const confirmMove = () => {
+    if (!chosen) return
+    const after = chosen.to_status || chosen.name
+    const ch = (chans.data?.channels || []).find(c => c.id === channel)
+    if (window.confirm(`Change ${key} in Jira: ${before} → ${after}?${comment ? '\nA comment with the run result is added.' : ''}${toSlack && channel ? `\nThen post the update to #${ch?.name || channel}.` : ''}`)) move.mutate()
+  }
+  const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
+
+  return (
+    <div className="border border-gray-200 dark:border-slate-700 rounded p-3 text-xs space-y-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="font-semibold">Ticket status</span>
+        <JiraLink k={key} base={jiraBase} />
+        {st.isLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : st.data && <Pill tone={catTone(st.data.status_cat)}>{st.data.status}</Pill>}
+        <span className="text-gray-500">Run #{run.id} {run.status} · {okN}/{steps.length} steps</span>
+      </div>
+      <ErrorBox error={st.error} />
+      {st.data && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>Move to</span>
+            <select className={sel} value={tid} onChange={e => setTid(e.target.value)}>
+              <option value="">— choose a status —</option>
+              {trans.map(t => <option key={t.id} value={t.id}>{t.to_status || t.name}{t.name && t.to_status && t.name !== t.to_status ? ` (via “${t.name}”)` : ''}{suggested && String(suggested.id) === String(t.id) ? '  (suggested)' : ''}</option>)}
+            </select>
+            <label className="flex items-center gap-1"><input type="checkbox" checked={comment} onChange={e => setComment(e.target.checked)} />add the result as a Jira comment</label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1"><input type="checkbox" checked={toSlack} onChange={e => setToSlack(e.target.checked)} />post the status to Slack</label>
+            <select className={sel} value={channel} onChange={e => setChannel(e.target.value)}>
+              <option value="">— Slack channel —</option>
+              {(chans.data?.channels || []).map(c => <option key={c.id} value={c.id}>#{c.name}</option>)}
+            </select>
+            {chans.isLoading && <Loader2 className="h-3 w-3 animate-spin" />}
+          </div>
+          <input className={`${sel} w-full`} value={note} onChange={e => setNote(e.target.value)} placeholder="Optional note for Slack and the Jira comment" />
+          <pre className="bg-gray-50 dark:bg-slate-900 rounded p-2 whitespace-pre-wrap text-[11px] text-gray-700 dark:text-slate-300">{message(chosen ? (chosen.to_status || chosen.name) : null)}</pre>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-primary text-xs flex items-center gap-1" disabled={!chosen || move.isPending || (toSlack && !channel)} onClick={confirmMove}>
+              {move.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+              Change Jira status{toSlack && channel ? ' + post to Slack' : ''}</button>
+            <button className="btn-secondary text-xs flex items-center gap-1" disabled={!channel || slack.isPending} onClick={() => slack.mutate(message(null))}
+                    title="Post the result with the current Jira status, without changing it">
+              {slack.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}Only post to Slack</button>
+          </div>
+          {done && <p className="text-green-700 dark:text-green-400">Moved to {done.status} in Jira{done.slack ? ' and posted to Slack' : ''}.</p>}
+          {slack.isSuccess && <p className="text-green-700 dark:text-green-400">Posted to Slack.</p>}
+          <ErrorBox error={move.error || slack.error} />
+          <p className="text-gray-400">Suggested: passed → Customs (the K1NG step after Inspection, then Cleared → Done), failed → Under Construction. Nothing changes in Jira or Slack until you click and confirm.</p>
+        </>
+      )}
+    </div>
+  )
+}
+
 function Lab({ draft, clearDraft, jiraBase }) {
   const qc = useQueryClient()
   const tpl = useQuery({ queryKey: ['ng-lab-tpl'], queryFn: () => get('/lab/templates') })
@@ -1970,6 +2709,8 @@ function Lab({ draft, clearDraft, jiraBase }) {
   const [notes, setNotes] = useState(null)
   const [runId, setRunId] = useState(null)
   const [genKey, setGenKey] = useState('')
+  const [genProvider, setGenProvider] = useState(() => localStorage.getItem('ng-lab-gen-provider') || 'claude')
+  useEffect(() => { localStorage.setItem('ng-lab-gen-provider', genProvider) }, [genProvider])
 
   useEffect(() => {
     if (tpl.data && !script && !draft) { setScript(tpl.data.templates[0].script); setRoutes(tpl.data.routes.join(', ')) }
@@ -1984,7 +2725,7 @@ function Lab({ draft, clearDraft, jiraBase }) {
     onSuccess: (r) => { setRunId(r.id); qc.invalidateQueries({ queryKey: ['ng-lab-runs'] }) },
   })
   const gen = useMutation({
-    mutationFn: () => post('/ai/lab-script', { issue_key: genKey.trim() }),
+    mutationFn: () => post('/ai/lab-script', { issue_key: genKey.trim(), provider: genProvider }),
     onSuccess: (d) => { setName(d.name); setScript(d.script); setIssueKey(d.issue_key); setNotes(d) },
   })
   const detail = useQuery({
@@ -2024,14 +2765,17 @@ function Lab({ draft, clearDraft, jiraBase }) {
               Console errors and failed API calls are recorded automatically.</p>
           </details>
           <div className="border-t border-gray-200 dark:border-slate-700 mt-3 pt-3 flex flex-wrap gap-2 items-center">
-            <Wand2 className="h-4 w-4 text-brand-600" /><span className="text-xs">Generate from a ticket with Claude:</span>
+            <Wand2 className="h-4 w-4 text-brand-600" /><span className="text-xs">Generate from a ticket with</span>
+            <select className={sel} value={genProvider} onChange={e => setGenProvider(e.target.value)}>
+              <option value="claude">Claude</option><option value="grok">Grok (xAI)</option></select>
             <input className={`${sel} w-32 font-mono`} value={genKey} onChange={e => setGenKey(e.target.value)} placeholder="K1NG-1234" />
             <button className="btn-secondary text-xs" disabled={gen.isPending || !genKey.trim()} onClick={() => gen.mutate()}>
-              {gen.isPending ? 'Writing…' : 'Generate'}</button>
+              {gen.isPending ? `${genProvider === 'grok' ? 'Grok' : 'Claude'} is writing…` : 'Generate'}</button>
           </div>
           <ErrorBox error={gen.error} />
           {notes && (
             <div className="text-xs mt-2 space-y-1">
+              {notes.provider && <p className="text-gray-400">Written by {notes.provider === 'grok' ? `Grok${notes.model ? ` (${notes.model})` : ''}` : 'Claude'}</p>}
               <p>{notes.explanation}</p>
               {!!notes.manual_checks?.length && <><p className="font-medium">Still check by hand:</p><ul className="list-disc ml-4">{notes.manual_checks.map((m, i) => <li key={i}>{m}</li>)}</ul></>}
             </div>
@@ -2042,8 +2786,10 @@ function Lab({ draft, clearDraft, jiraBase }) {
           {!d && <p className="text-sm text-gray-500">Run a script, or open a run from the history below.</p>}
           {d && (
             <div className="space-y-3">
+              {d.script && <FullPlanPanel script={d.script} kind={d.kind} ticketsCovered={d.tickets_covered} />}
               <pre ref={logRef} className="bg-slate-950 text-slate-200 text-[11px] rounded p-2 h-48 overflow-auto whitespace-pre-wrap">{d.log || 'Starting…'}</pre>
               {res?.error && <ErrorBox error={res.error} />}
+              {d.issue_key && ['passed', 'failed', 'error'].includes(d.status) && <TicketStatusPanel key={d.id} run={d} jiraBase={jiraBase} />}
               {['failed', 'error'].includes(d.status) && (
                 <FailureExplanation key={d.id} run={d} autoRef={explainRef}
                                     onApplyScript={(s) => { setScript(s); setName(d.name); setIssueKey(d.issue_key || '') }} />
@@ -2099,7 +2845,36 @@ function toMarkdown(r) {
   return lines.join('\n')
 }
 
-function Advisor({ snap, target, jiraBase }) {
+// ---- Advisor → real test code: one automation suggestion turned into a repo file (+ a Lab version that runs on k1-ng-dev)
+function GeneratedTestCode({ g, onLab }) {
+  const [copied, setCopied] = useState(false)
+  const download = () => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([g.code], { type: 'text/plain;charset=utf-8' }))
+    a.download = (g.path || 'test.ts').split('/').pop()
+    a.click(); URL.revokeObjectURL(a.href)
+  }
+  return (
+    <div className="border border-indigo-200 dark:border-indigo-700 rounded p-2 text-xs space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="flex-1 min-w-[12rem]">{g.title}</b>
+        <Pill tone="blue">{g.level}</Pill><Pill tone="purple">{g.provider}</Pill>
+        <button className="btn-secondary text-[11px] px-2 py-0.5 flex items-center gap-1" onClick={() => { navigator.clipboard.writeText(g.code); setCopied(true); setTimeout(() => setCopied(false), 1500) }}>
+          <Copy className="h-3 w-3" />{copied ? 'Copied' : 'Copy'}</button>
+        <button className="btn-secondary text-[11px] px-2 py-0.5" onClick={download}>Download</button>
+        {g.lab_script && <button className="btn-primary text-[11px] px-2 py-0.5 flex items-center gap-1" onClick={() => onLab(g)}
+                                 title="Open the Lab version in the Playwright Lab to run it on k1-ng-dev"><Play className="h-3 w-3" />Run in Playwright Lab</button>}
+      </div>
+      <p className="font-mono text-gray-600 dark:text-slate-400">{g.path}</p>
+      <pre className="bg-slate-950 text-slate-200 text-[11px] rounded p-2 max-h-96 overflow-auto whitespace-pre">{g.code}</pre>
+      {g.run && <p><b>Run:</b> <code className="bg-gray-100 dark:bg-slate-800 px-1 rounded">{g.run}</code></p>}
+      {g.notes && <p className="text-gray-600 dark:text-slate-400 whitespace-pre-wrap"><b>Notes:</b> {g.notes}</p>}
+      {!!g.samples?.length && <p className="text-gray-400">Follows the repo's existing tests: {g.samples.join(', ')}</p>}
+    </div>
+  )
+}
+
+function Advisor({ snap, target, jiraBase, toLab }) {
   const cfgQ = useQuery({ queryKey: ['ng-settings'], queryFn: () => get('/settings') })
   const hasGrok = cfgQ.data?.grok?.api_key
   const [mode, setMode] = useState(target?.domain ? 'domain' : 'ticket')
@@ -2114,6 +2889,24 @@ function Advisor({ snap, target, jiraBase }) {
   }, [target])
   const ask = useMutation({ mutationFn: () => post('/ai/alt-tests', mode === 'ticket' ? { issue_key: key.trim(), provider, extra } : { domain, provider, extra }) })
   const r = ask.data
+  const [code, setCode] = useState({})   // index → {pending, data, error}
+  useEffect(() => { setCode({}) }, [r])
+  const genCode = async (i) => {
+    const t = r.automation_tests[i]
+    setCode(c => ({ ...c, [i]: { pending: true } }))
+    try {
+      const data = await post('/ai/advisor-test-code', { test: t, provider,
+        ...(mode === 'ticket' ? { issue_key: (r.subject || key).trim() } : { domain: r.subject || domain }) })
+      setCode(c => ({ ...c, [i]: { data } }))
+    } catch (e) { setCode(c => ({ ...c, [i]: { error: e } })) }
+  }
+  const genAll = async () => {
+    const todo = r.automation_tests.map((_, i) => i).filter(i => !code[i]?.data && !code[i]?.pending)
+    for (let k = 0; k < todo.length; k += 3) await Promise.all(todo.slice(k, k + 3).map(genCode))   // 3 at a time
+  }
+  const anyPending = Object.values(code).some(c => c.pending)
+  const openInLab = (g) => toLab?.({ name: `${g.issue_key ? g.issue_key + ' — ' : ''}${g.title}`, script: g.lab_script, issue_key: g.issue_key || '',
+    notes: { explanation: `Lab version of the Advisor test "${g.title}" (${g.level}). The repo file is ${g.path}.`, manual_checks: g.notes ? [g.notes] : [], provider: g.provider } })
   const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
   return (
     <div className="space-y-4">
@@ -2159,10 +2952,25 @@ function Advisor({ snap, target, jiraBase }) {
                 ))}
               </div>
             </Card>
-            <Card title={`Automation tests (${r.automation_tests.length})`} icon={FlaskConical}>
-              <Table max={900} columns={['P', 'Test', 'Level', 'Where', 'Sketch']}
-                     rows={r.automation_tests.map(t => [<Pill tone={t.priority === 'P0' ? 'red' : t.priority === 'P1' ? 'amber' : 'gray'}>{t.priority}</Pill>,
-                       <b>{t.title}</b>, <Pill tone="blue">{t.level}</Pill>, <span className="font-mono">{t.where}</span>, t.sketch])} />
+            <Card title={`Automation tests (${r.automation_tests.length})`} icon={FlaskConical}
+                  right={<button className="btn-primary text-xs flex items-center gap-1" disabled={anyPending} onClick={genAll}
+                                 title={`Write the code for every test with ${provider === 'grok' ? 'Grok' : 'Claude'}, 3 at a time`}>
+                    {anyPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}Generate all</button>}>
+              <Table max={900} columns={['P', 'Test', 'Level', 'Where', 'Sketch', 'Code']}
+                     rows={r.automation_tests.map((t, i) => [<Pill tone={t.priority === 'P0' ? 'red' : t.priority === 'P1' ? 'amber' : 'gray'}>{t.priority}</Pill>,
+                       <b>{t.title}</b>, <Pill tone="blue">{t.level}</Pill>, <span className="font-mono">{t.where}</span>, t.sketch,
+                       code[i]?.pending ? <span className="flex items-center gap-1 text-gray-500 whitespace-nowrap"><Loader2 className="h-3.5 w-3.5 animate-spin" />Writing…</span>
+                         : code[i]?.data ? <a href={`#adv-code-${i}`} className="text-green-700 dark:text-green-400 whitespace-nowrap hover:underline">✓ see below</a>
+                         : <button className="btn-secondary text-[11px] px-2 py-0.5 whitespace-nowrap flex items-center gap-1" onClick={() => genCode(i)}>
+                             <Wand2 className="h-3 w-3" />{code[i]?.error ? 'Retry' : 'Generate code'}</button>])} />
+              {Object.entries(code).some(([, c]) => c.error) && Object.entries(code).filter(([, c]) => c.error).map(([i, c]) =>
+                <div key={i} className="mt-2"><p className="text-xs font-medium">{r.automation_tests[i]?.title}</p><ErrorBox error={c.error} /></div>)}
+              {Object.entries(code).some(([, c]) => c.data) && (
+                <div className="mt-3 space-y-3">
+                  <p className="text-xs text-gray-500">Generated code follows the closest existing tests in the NextGen repo. Review it before committing; ui/api tests also come with a Lab version you can run on k1-ng-dev now.</p>
+                  {r.automation_tests.map((_, i) => code[i]?.data && <div key={i} id={`adv-code-${i}`}><GeneratedTestCode g={code[i].data} onLab={openInLab} /></div>)}
+                </div>
+              )}
             </Card>
           </div>
         </>

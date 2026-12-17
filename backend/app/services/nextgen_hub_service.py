@@ -5,7 +5,7 @@ NextGen QA Hub — one QA view of K1-NG built from four sources:
          its branch / subject, the files it changed, and the test inventory (UI + API e2e, unit,
          contract, connector tests, the UI coverage plan, CI gates)
   jira   project K1NG (old KNG-n keys redirect to K1NG and are resolved once, then cached)
-  env    the dev environment: /api/version (deployed git SHA), /healthz, /readyz, optional sign-in
+  env    the dev environment: /api/v1/version (deployed git SHA), /healthz, /readyz, optional sign-in
   lab    embedded Playwright runs against the environment (nextgen_lab_service)
 
 Correlation per ticket: Jira status → merged to main? → in the deployed SHA? → validated by a
@@ -114,6 +114,23 @@ def _note_acs(refs: dict, text: str) -> None:
 
 
 NON_PRODUCT = {"Docs & architecture", "Agent records", "Build & tooling", "E2E harness"}
+
+# K1NG workflow: Manifest → Next in Line → Briefing → Route Plan → Under Construction → Inspection → Done/Deleted/Cleared.
+# "Inspection" = ready for test (QA's turn). A ticket is still with dev when it is not closed and not yet in Inspection;
+# an "open bug" means a bug still with dev.
+READY_FOR_TEST = {"inspection"}
+
+
+def _ready_for_test(r: dict) -> bool:
+    return r.get("category") != "done" and (r.get("status") or "").strip().lower() in READY_FOR_TEST
+
+
+def _with_dev(r: dict) -> bool:
+    return r.get("category") != "done" and not _ready_for_test(r)
+
+
+def _stage(r: dict) -> str:
+    return "closed" if r.get("category") == "done" else "ready_for_test" if _ready_for_test(r) else "dev"
 # Domains a user reaches through the UI/API, where thin e2e coverage is a real risk
 E2E_DOMAINS = {"Video", "Identity & Access", "Integrations", "Feature flags", "Audit", "Web shell"}
 
@@ -334,6 +351,9 @@ class NextGenHubService:
         deployed: set[str] = set()
         deployed_known = False
         behind = None
+        # Start with the configured deploy branch as the tracked ref
+        tracked_ref = deploy_ref
+        tracked_branch = cfg['repo'].get('deploy_branch') or 'develop'
         if deployed_sha:
             try:
                 deployed = set(_git(repo, "rev-list", deployed_sha, timeout=180).split())
@@ -342,9 +362,28 @@ class NextGenHubService:
             except Exception as exc:
                 logger.warning("Deployed SHA %s not in the clone: %s", deployed_sha, exc)
 
-        # One record per change on main's first-parent line (an MR merge or a direct commit),
-        # with the files it changed relative to the previous main.
-        raw = _git(repo, "log", main_ref, "--first-parent", "-m", "--name-only", "--since=2026-01-01",
+        # Feature 2: auto-detect which branch the deployed SHA lives on and track that branch
+        if deployed_sha and deployed_known:
+            try:
+                br_out = _git(repo, "branch", "-r", "--contains", deployed_sha[:40], timeout=30).strip()
+                remote_branches = [
+                    b.strip().removeprefix("origin/")
+                    for b in br_out.splitlines()
+                    if b.strip().startswith("origin/") and "HEAD" not in b
+                ]
+                # Prefer: configured deploy_branch → release/* → develop → main
+                deploy_b = cfg['repo'].get('deploy_branch') or 'develop'
+                preferred = [deploy_b] + sorted(b for b in remote_branches if b.startswith("release/")) + ["develop", "main"]
+                for pref in preferred:
+                    if pref in remote_branches:
+                        tracked_branch = pref
+                        tracked_ref = f"origin/{pref}"
+                        break
+            except Exception as exc:
+                logger.warning("Could not detect branch for SHA %s: %s", deployed_sha, exc)
+
+        # One record per change on the tracked branch's first-parent line (an MR merge or direct commit).
+        raw = _git(repo, "log", tracked_ref, "--first-parent", "-m", "--name-only", "--since=2026-01-01",
                    "--pretty=format:%x1e%H%x1f%aI%x1f%an%x1f%s%x1f%b%x1d", timeout=300)
         changes = []
         for chunk in raw.split("\x1e"):
@@ -365,9 +404,15 @@ class NextGenHubService:
                 "deployed": (sha in deployed) if deployed_known else None,
             })
 
+        # Expose the tracked branch's head under its actual name so the frontend can look it up
+        main_b = cfg['repo'].get('main_branch') or 'main'
+        if tracked_branch != main_b and tracked_branch not in heads:
+            heads[tracked_branch] = heads.get('deploy_branch')
+
         return {
             "path": str(repo), "fetched_at": _iso(_now()), "heads": heads, "deployed_sha": deployed_sha,
             "deployed_known": deployed_known, "main_ahead_of_deployed": behind,
+            "tracked_branch": tracked_branch,
             "changes": changes, "tests": self._test_inventory(repo),
         }
 
@@ -531,13 +576,13 @@ class NextGenHubService:
             out["error"] = "No environment URL configured"
             return out
         async with httpx.AsyncClient(verify=False, timeout=20, follow_redirects=True) as c:
-            for path in ("/api/version", "/healthz", "/readyz"):
+            for path in ("/api/v1/version", "/healthz", "/readyz"):
                 t0 = time.perf_counter()
                 try:
                     r = await c.get(url + path)
                     body = r.json() if "json" in r.headers.get("content-type", "") else None
                     out["endpoints"][path] = {"status": r.status_code, "ms": round((time.perf_counter() - t0) * 1000)}
-                    if path == "/api/version" and body:
+                    if path == "/api/v1/version" and body:
                         out["version"] = body
                     elif path == "/healthz":
                         out["healthy"] = r.status_code == 200 and (body or {}).get("status") == "ok"
@@ -557,11 +602,11 @@ class NextGenHubService:
             if user and pw:
                 t0 = time.perf_counter()
                 try:
-                    r = await c.post(url + "/api/auth/sign-in", json={"email": user, "password": pw, "device": "qa-hub"})
+                    r = await c.post(url + "/api/v1/auth/sign-in", json={"email": user, "password": pw, "device": "qa-hub"})
                     login = {"status": r.status_code, "ms": round((time.perf_counter() - t0) * 1000), "ok": r.status_code in (200, 201)}
                     if login["ok"]:
                         token = r.json().get("accessToken")
-                        me = await c.get(url + "/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+                        me = await c.get(url + "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
                         if me.status_code == 200:
                             mj = me.json()
                             login["roles"] = [x.get("name") if isinstance(x, dict) else x for x in mj.get("roles") or []][:20]
@@ -886,7 +931,8 @@ class NextGenHubService:
                 "with_code": sum(1 for x in items if x["code_state"] != "none"),
                 "deployed": sum(1 for x in items if x["code_state"] in ("deployed", "partly deployed")),
                 "validated": sum(1 for x in items if x["validation"] and x["validation"]["status"] == "passed"),
-                "open_bugs": sum(1 for x in items if x["type"] == "Bug" and x["category"] != "done"),
+                "open_bugs": sum(1 for x in items if x["type"] == "Bug" and _with_dev(x)),
+                "bugs_ready_for_test": sum(1 for x in items if x["type"] == "Bug" and _ready_for_test(x)),
             })
         order = {v["name"]: n for n, v in enumerate(jira["versions"])}
         releases.sort(key=lambda r: (order.get(r["version"], 10_000), r["version"]))
@@ -901,14 +947,27 @@ class NextGenHubService:
             if r["type"] != "Epic":
                 continue
             ch = children.get(r["key"], [])
+            child_vers: list[str] = sorted({v for x in ch for v in (x.get("versions") or [])})
             epics.append({"key": r["key"], "summary": r["summary"], "status": r["status"], "category": r["category"],
                           "domain": Counter(x["domain"] for x in ch).most_common(1)[0][0] if ch else r["domain"],
+                          "versions": r.get("versions") or [],
+                          "child_versions": child_vers,
                           "children": len(ch), "done": sum(1 for x in ch if x["category"] == "done"),
                           "with_code": sum(1 for x in ch if x["code_state"] != "none"),
                           "deployed": sum(1 for x in ch if x["code_state"] in ("deployed", "partly deployed")),
                           "tests": sum(1 for x in ch if x.get("test_files") and int(x["test_files"] or 0) > 0),
                           "validated": sum(1 for x in ch if x.get("validation") and x["validation"]["status"] == "passed"),
-                          "open_bugs": sum(1 for x in ch if x["type"] == "Bug" and x["category"] != "done")})
+                          # open bug = still with dev (not closed, not yet in Inspection)
+                          "open_bugs": sum(1 for x in ch if x["type"] == "Bug" and _with_dev(x)),
+                          "bugs_ready_for_test": sum(1 for x in ch if x["type"] == "Bug" and _ready_for_test(x)),
+                          # stories / tasks (everything but bugs) still with dev, and those waiting for QA
+                          "dev_open": sum(1 for x in ch if x["type"] != "Bug" and _with_dev(x)),
+                          "ready_for_test": sum(1 for x in ch if x["type"] != "Bug" and _ready_for_test(x)),
+                          # every child bug: with dev first, then ready for test, then closed
+                          "bugs": [{**{k: x.get(k) for k in ("key", "summary", "status", "category", "priority", "assignee", "updated")},
+                                    "stage": _stage(x)}
+                                   for x in sorted((x for x in ch if x["type"] == "Bug"),
+                                                   key=lambda x: ({"dev": 0, "ready_for_test": 1, "closed": 2}[_stage(x)], x["key"]))]})
         epics.sort(key=lambda e: (-e["children"], e["key"]))
 
         # --- domains
@@ -946,7 +1005,7 @@ class NextGenHubService:
             if r["category"] != "done" and r["type"] != "Epic":
                 x = D(r["domain"])
                 x["open_issues"] += 1
-                if r["type"] == "Bug":
+                if r["type"] == "Bug" and _with_dev(r):
                     x["open_bugs"] += 1
             if r["code_state"] == "merged, not deployed":
                 D(r["domain"])["undeployed"] += 1
@@ -991,7 +1050,8 @@ class NextGenHubService:
             "issues": len(rows), "open": len(open_rows),
             "done": sum(1 for r in rows if r["category"] == "done"),
             "in_progress": sum(1 for r in rows if r["category"] == "indeterminate"),
-            "open_bugs": sum(1 for r in open_rows if r["type"] == "Bug"),
+            "open_bugs": sum(1 for r in open_rows if r["type"] == "Bug" and _with_dev(r)),
+            "bugs_ready_for_test": sum(1 for r in open_rows if r["type"] == "Bug" and _ready_for_test(r)),
             "bugs_created_7d": sum(1 for r in rows if r["type"] == "Bug" and _dt(r["created"]) and
                                    (now - _dt(r["created"])).days < 7),
             "tickets_with_code": sum(1 for r in rows if r["code_state"] != "none"),
@@ -1013,7 +1073,7 @@ class NextGenHubService:
         snap = {
             "generated_at": _iso(now), "project": jira["project"], "env": env,
             "repo": {k: (repo or {}).get(k) for k in ("path", "fetched_at", "heads", "deployed_sha", "deployed_known",
-                                                     "main_ahead_of_deployed")},
+                                                     "main_ahead_of_deployed", "tracked_branch")},
             "recent_changes": [{**c, "keys": [keymap.get(k) or k for k in c["keys"]]} for c in changes[:150]],
             "tests": {k: v for k, v in tests.items() if k != "titles"},
             "test_titles": tests.get("titles") or {},

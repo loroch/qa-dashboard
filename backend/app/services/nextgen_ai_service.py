@@ -78,16 +78,16 @@ def _json_from_text(text: str) -> dict:
     return json.loads(t[start:end + 1] if start >= 0 else t)
 
 
-async def _grok(cfg: dict, prompt: str, schema: dict) -> dict:
+async def _grok(cfg: dict, prompt: str, schema: dict, system: str = "You are a senior QA engineer giving an independent second opinion.",
+                temperature: float = 0.4) -> dict:
     g = cfg["grok"]
     if not g.get("api_key"):
         raise ValueError("No xAI (Grok) API key in the hub settings")
     body = {
         "model": g.get("model") or "grok-4",
-        "temperature": 0.4,
+        "temperature": temperature,
         "messages": [
-            {"role": "system", "content": "You are a senior QA engineer giving an independent second opinion. "
-                                          "Answer with one JSON object only, matching this JSON schema: "
+            {"role": "system", "content": system + " Answer with one JSON object only, matching this JSON schema: "
                                           + json.dumps(schema)},
             {"role": "user", "content": prompt},
         ],
@@ -100,6 +100,15 @@ async def _grok(cfg: dict, prompt: str, schema: dict) -> dict:
         raise RuntimeError(f"xAI returned {r.status_code}: {r.text[:300]}")
     content = r.json()["choices"][0]["message"]["content"]
     return _json_from_text(content)
+
+
+_LAB_BODY_HELP = """a version of the same check for the dashboard's Playwright Lab, which runs it on the dev environment.
+            It is the BODY of an async function (no imports, no browser launch) with: page, context, login() (signs in
+            as the QA account; call it first), open(route) (navigate + wait for render; NEVER wait for 'networkidle'),
+            step(name, async fn) (named, timed, screenshotted; throws on failure), expect.visible(selector),
+            expect.text(words), expect.ok(cond, msg), log(...), CFG.url. For API checks use page.request with CFG.url + '/api/v1/...'
+            after login(). Read-only unless the test must create data — then name it 'QA-HUB <timestamp>' and delete it
+            in a final step."""
 
 
 class NextGenAIService:
@@ -218,6 +227,119 @@ Do not repeat tests that already exist."""
         return data
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _test_samples(repo, ref: str, level: str, where: str, title: str) -> tuple[list[str], str]:
+        """The closest existing tests in the NextGen repo (same folder first, then the level's home), so generated code
+        follows the repo's conventions. Returns (paths, text)."""
+        from app.services.nextgen_hub_service import _git
+        roots = {"ui-e2e": ["platform/tools/e2e/ui/specs", "platform/tools/e2e/ui"],
+                 "api-e2e": ["platform/tools/e2e/api/suites"],
+                 "load": ["platform/tools/e2e/api/suites"], "chaos": ["connectors/mock-vms/tests", "platform/tools/e2e/api/suites"],
+                 "contract": ["connectors/mock-vms/tests", "platform/libs"], "unit": ["platform/libs", "platform/apps"]}
+        helpers = {"ui-e2e": ["platform/tools/e2e/ui/README.md", "platform/tools/e2e/ui/lib/fixtures.mjs", "platform/tools/e2e/ui/lib/pages.mjs"],
+                   "api-e2e": ["platform/tools/e2e/api/README.md", "platform/tools/e2e/api/lib/harness.mjs", "platform/tools/e2e/api/lib/http.mjs"],
+                   "load": ["platform/tools/e2e/api/lib/http.mjs"], "chaos": ["connectors/mock-vms/app/chaos_hooks.py"]}
+        test_re = re.compile(r"(\.(spec|test)\.(ts|mjs|js)$|/suites/[^/]+\.mjs$|/tests/test_[^/]+\.py$)")
+        words = {w for w in re.findall(r"[a-z]{4,}", (title + " " + where).lower())}
+        dirs = []
+        w = (where or "").strip().strip("/")
+        if "/" in w:
+            dirs.append(w.rsplit("/", 1)[0])
+        dirs += roots.get(level, ["platform"])
+        picked: list[str] = []
+        for dr in dirs:
+            try:
+                files = [f for f in _git(repo, "ls-tree", "-r", "--name-only", ref, dr, timeout=30).splitlines() if test_re.search(f)]
+            except Exception:
+                files = []
+            if not files:
+                continue
+            files.sort(key=lambda f: -len(words & set(re.findall(r"[a-z]{4,}", f.lower()))))
+            picked = files[:2]
+            break
+        text, used = "", []
+        for f in picked + helpers.get(level, []):
+            try:
+                body = _git(repo, "show", f"{ref}:{f}", timeout=30)
+            except Exception:
+                continue
+            cap = 7000 if f in picked else 3000
+            text += f"\n===== {f} =====\n{body[:cap]}\n"
+            used.append(f)
+            if len(text) > 20000:
+                break
+        return used, text
+
+    async def advisor_test_code(self, test: dict, issue_key: Optional[str] = None, domain: Optional[str] = None,
+                                provider: str = "claude") -> dict:
+        """Turn one Advisor automation-test suggestion into real code for the NextGen repo (following the closest
+        existing tests), plus a Playwright Lab version when it can run against the dev environment."""
+        cfg = await self.hub.get_config(reveal=True)
+        repo = self.hub._repo_dir(cfg)
+        ref = f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
+        level = test.get("level") or "ui-e2e"
+        samples, sample_text = ([], "")
+        if (repo / ".git").exists():
+            samples, sample_text = await asyncio.to_thread(self._test_samples, repo, ref, level, test.get("where") or "",
+                                                           test.get("title") or "")
+        subject = ""
+        if issue_key:
+            d = await self.hub.issue_detail(issue_key)
+            subject = f"TICKET {d['key']} ({d['type']}): {d['summary']}\n{(d.get('description') or '')[:4000]}"
+            ux = self.hub.ux_context(d["key"])
+            if ux:
+                subject += "\nUX REFERENCE (agreed acceptance criteria):\n" + ux[:5000]
+        elif domain:
+            subject = f"DOMAIN {domain}"
+        runnable = level in ("ui-e2e", "api-e2e")
+        prompt = f"""Write the automated test below for the K1-NG monorepo (NestJS API + Angular web, PostgreSQL with
+row-level security, multi-tenant; Playwright UI e2e in platform/tools/e2e/ui, API e2e suites in platform/tools/e2e/api;
+unit tests next to the code; Python connector tests under connectors/*/tests).
+
+{subject}
+
+THE TEST TO WRITE
+  title:    {test.get('title')}
+  priority: {test.get('priority')}
+  level:    {level}
+  where:    {test.get('where')}
+  sketch:   {test.get('sketch')}
+
+EXISTING TESTS AND HELPERS IN THE REPO (branch {ref}) — copy their imports, fixtures, helpers, naming and structure;
+use only helpers that really exist here, never invent an API:
+{sample_text or '(the repo clone is not available — write idiomatic Playwright / Jest / k6 code and say so in notes)'}
+
+Return:
+  path      the file path in the repo (keep the suggested 'where' unless the samples show a different convention)
+  language  ts | mjs | js | py
+  code      the complete file, ready to commit: real assertions, test data named 'QA-HUB <timestamp>' and cleanup
+  run       the command to run it locally (from the samples / README)
+  notes     what it needs (accounts, flags, seeded data, a chaos proxy…) and anything you assumed
+  lab_script {_LAB_BODY_HELP if runnable else 'empty string — this level cannot run in the Lab'}"""
+        schema = {"type": "object", "properties": {
+            "path": {"type": "string"}, "language": {"type": "string"}, "code": {"type": "string"},
+            "run": {"type": "string"}, "notes": {"type": "string"}, "lab_script": {"type": "string"}},
+            "required": ["path", "language", "code", "run", "notes", "lab_script"], "additionalProperties": False}
+        if provider == "grok" and cfg["grok"].get("api_key"):
+            data = await _grok(cfg, prompt, schema, temperature=0.2,
+                               system="You are a senior QA automation engineer on the K1-NG codebase.")
+            for k in ("path", "language", "code", "run", "notes", "lab_script"):
+                data.setdefault(k, "")
+            if not str(data.get("code") or "").strip():
+                raise RuntimeError("Grok returned no code")
+            data["provider"] = "grok"
+        else:
+            data = await _claude(prompt, schema, max_tokens=16000)
+            data["provider"] = "claude"
+        if not runnable:
+            data["lab_script"] = ""
+        data["samples"] = samples
+        data["title"] = test.get("title")
+        data["level"] = level
+        data["issue_key"] = issue_key
+        return data
+
+    # ------------------------------------------------------------------
     async def epic_lab_script(self, epic_key: str) -> dict:
         """Generate a combined Playwright script that validates all children of an Epic that have test changes."""
         snap = await self.hub.snapshot()
@@ -270,7 +392,7 @@ Keep it under 200 lines. Read-only checks unless a ticket is about creating data
         return data
 
     # ------------------------------------------------------------------
-    async def lab_script(self, issue_key: str) -> dict:
+    async def lab_script(self, issue_key: str, provider: str = "claude") -> dict:
         d = await self.hub.issue_detail(issue_key)
         ux = self.hub.ux_context(d["key"])
         ux_block = (f"\nUX REFERENCE — the agreed acceptance criteria and surface states (one step per AC you can check "
@@ -296,7 +418,19 @@ data named 'QA-HUB <timestamp>' and clean it up in a final step. Keep it under 1
         schema = {"type": "object", "properties": {"script": {"type": "string"}, "explanation": {"type": "string"},
                                                    "manual_checks": {"type": "array", "items": {"type": "string"}}},
                   "required": ["script", "explanation", "manual_checks"], "additionalProperties": False}
-        data = await _claude(prompt, schema, max_tokens=8000)
+        if provider == "grok":
+            cfg = await self.hub.get_config(reveal=True)
+            data = await _grok(cfg, prompt, schema, temperature=0.2,
+                               system="You are a senior QA automation engineer who writes Playwright scripts for the K1-NG web app.")
+            if not isinstance(data.get("script"), str) or not data["script"].strip():
+                raise RuntimeError("Grok returned no script")
+            data.setdefault("explanation", "")
+            data.setdefault("manual_checks", [])
+            data["model"] = cfg["grok"].get("model") or "grok-4"
+        else:
+            data = await _claude(prompt, schema, max_tokens=8000)
+            data["model"] = "claude"
+        data["provider"] = provider
         data["issue_key"] = d["key"]
         data["name"] = f"{d['key']} — {d['summary'][:80]}"
         return data
@@ -897,6 +1031,207 @@ Every item cites the message ids it comes from in `refs` (e.g. ["M12","M14"]). U
         out["figma"] = {"ok": bool(s.figma_api_token), "detail": "token set" if s.figma_api_token else "FIGMA_API_TOKEN missing"}
         out["took_ms"] = round((time.perf_counter() - t0) * 1000)
         return out
+
+
+    # ------------------------------------------------------------------
+    async def management_brief(self, days: int = 7) -> dict:
+        """Generate a structured management-level brief from the Slack feed."""
+        feed = await self.slack_feed(days=days, threads=True)
+        if not feed.get("configured"):
+            raise ValueError("Slack is not connected — add a bot token in Settings")
+        refs: dict[str, dict] = {}
+        lines = []
+        for ch in feed["channels"]:
+            if not ch["messages"]:
+                continue
+            lines.append(f"\n## #{ch['name']}")
+            for m in sorted(ch["messages"], key=lambda x: x["ts"]):
+                rid = f"M{len(refs) + 1}"
+                refs[rid] = {"channel": ch["name"], "link": m["link"], "at": m["at"], "user": m["user"]}
+                lines.append(f"[{rid}] {m['at'][:16]} {m['user']}: {m['text']}")
+                for t in m["thread"]:
+                    tid = f"M{len(refs) + 1}"
+                    refs[tid] = {"channel": ch["name"], "link": t["link"], "at": t["at"], "user": t["user"]}
+                    lines.append(f"    [{tid}] ↳ {t['at'][:16]} {t['user']}: {t['text']}")
+        if not refs:
+            raise ValueError("No messages to summarize in the matched channels.")
+        snap = await self.hub.snapshot() or {}
+        cfg = await self.hub.get_config()
+        env_url = cfg.get("env_url", "k1-ng-dev")
+        prompt = f"""You are preparing a management-level weekly brief for {env_url} (K1-NextGen, a public-safety command platform).
+Below are the last {days} days of Slack messages (threads included) from the NextGen team channels.
+Period: last {days} days. Today: {datetime.now(timezone.utc).strftime('%d %b %Y')}.
+
+{chr(10).join(lines)[:140000]}
+
+Produce a concise management brief with these exact sections.
+Be specific: name ticket numbers (K1NG-XXXX), owners, and concrete facts. Do not invent or guess.
+
+1. headline: one sentence summary of the week.
+2. lead: 2-3 sentences covering the most important delivery, blocker, and governance move.
+3. period_label: human-readable date range (e.g. "25 Nov – 1 Dec 2026").
+4. status_indicators: overall health signals (develop branch, environment, CI, DBA sign-off, governance) — each with label, status (ok/warn/crit/info) and a short detail string.
+5. kpis: 4 headline numbers (tickets merged, high-priority actions open, migrations pending DBA, governance decisions recorded) — each with value (string), label, tone (good/warn/crit/info).
+6. delivery: groups of tickets that merged/shipped during this period — group by epic/theme, include K1NG ticket keys, and a short note per group about what is partial or still waiting.
+7. environment: list each service/component (branch, CI, specific integrations) with its current status (ok/warn/crit/info) and a one-line detail.
+8. actions: open action items for management visibility — priority (high/medium/low), what to do, owner, and K1NG ticket refs if mentioned.
+9. risks: QA findings and risks — tag (bug/risk/test/gov), title, 1-2 sentence description, affected ticket keys.
+10. decisions: formal decisions or governance rulings — a short reference label and the decision text."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "headline":          {"type": "string"},
+                "lead":              {"type": "string"},
+                "period_label":      {"type": "string"},
+                "status_indicators": {"type": "array", "items": {"type": "object", "properties": {
+                    "label": {"type": "string"}, "status": {"type": "string", "enum": ["ok", "warn", "crit", "info"]},
+                    "detail": {"type": "string"}}, "required": ["label", "status", "detail"], "additionalProperties": False}},
+                "kpis": {"type": "array", "items": {"type": "object", "properties": {
+                    "value": {"type": "string"}, "label": {"type": "string"},
+                    "tone": {"type": "string", "enum": ["good", "warn", "crit", "info"]}},
+                    "required": ["value", "label", "tone"], "additionalProperties": False}},
+                "delivery": {"type": "array", "items": {"type": "object", "properties": {
+                    "group": {"type": "string"}, "tickets": {"type": "array", "items": {"type": "string"}},
+                    "note": {"type": "string"}}, "required": ["group", "tickets", "note"], "additionalProperties": False}},
+                "environment": {"type": "array", "items": {"type": "object", "properties": {
+                    "name": {"type": "string"}, "status": {"type": "string", "enum": ["ok", "warn", "crit", "info"]},
+                    "detail": {"type": "string"}}, "required": ["name", "status", "detail"], "additionalProperties": False}},
+                "actions": {"type": "array", "items": {"type": "object", "properties": {
+                    "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "text": {"type": "string"}, "owner": {"type": "string"},
+                    "tickets": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["priority", "text", "owner", "tickets"], "additionalProperties": False}},
+                "risks": {"type": "array", "items": {"type": "object", "properties": {
+                    "tag": {"type": "string", "enum": ["bug", "risk", "test", "gov"]},
+                    "title": {"type": "string"}, "desc": {"type": "string"},
+                    "tickets": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["tag", "title", "desc", "tickets"], "additionalProperties": False}},
+                "decisions": {"type": "array", "items": {"type": "object", "properties": {
+                    "ref": {"type": "string"}, "text": {"type": "string"}},
+                    "required": ["ref", "text"], "additionalProperties": False}},
+            },
+            "required": ["headline", "lead", "period_label", "status_indicators", "kpis",
+                         "delivery", "environment", "actions", "risks", "decisions"],
+            "additionalProperties": False,
+        }
+        data = await _claude(prompt, schema, max_tokens=16000)
+        data["generated_at"] = datetime.now(timezone.utc).isoformat()
+        data["days"] = days
+        data["messages"] = len(refs)
+        await self.hub._put_setting("nextgen_mgmt_brief", data)
+        return data
+
+    async def last_management_brief(self) -> Optional[dict]:
+        return await self.hub._get_setting("nextgen_mgmt_brief")
+
+    # ------------------------------------------------------------------
+    async def domain_analysis(self, domain: str) -> dict:
+        """Deep AI analysis of one domain: bugs, e2e coverage, gaps, recommendations."""
+        snap = await self.hub.snapshot() or {}
+        all_issues = snap.get("issues", [])
+        dom_row = next((x for x in snap.get("domains", []) if x["domain"] == domain), {})
+        test_titles = (snap.get("test_titles") or {}).get(domain, [])
+
+        bugs = [{"key": r["key"], "summary": r["summary"], "status": r["status"], "priority": r["priority"]}
+                for r in all_issues if r["domain"] == domain and r["type"] == "Bug" and r["category"] != "done"]
+        stories = [{"key": r["key"], "summary": r["summary"], "code_state": r["code_state"]}
+                   for r in all_issues if r["domain"] == domain and r["type"] in ("Story", "Task")
+                   and r["code_state"] not in ("none",)][:60]
+        all_bugs_closed = [{"key": r["key"], "summary": r["summary"]}
+                           for r in all_issues if r["domain"] == domain and r["type"] == "Bug"
+                           and r["category"] == "done"][:30]
+
+        context = {
+            "domain": domain,
+            "risk_score": dom_row.get("risk"),
+            "risk_level": dom_row.get("risk_level"),
+            "merges_30d": dom_row.get("changes_30d"),
+            "merges_14d": dom_row.get("changes_14d"),
+            "test_share": dom_row.get("test_share"),
+            "ui_e2e_count": dom_row.get("ui_tests"),
+            "api_e2e_count": dom_row.get("api_cases"),
+            "unit_count": dom_row.get("unit_cases"),
+            "open_bugs": bugs,
+            "closed_bugs": all_bugs_closed,
+            "delivered_stories": stories,
+            "e2e_test_titles": test_titles[:200],
+            "risk_reasons": dom_row.get("reasons", []),
+        }
+
+        prompt = f"""You are a senior QA engineer reviewing the "{domain}" domain of K1-NG,
+a public-safety command platform (video management, cameras, PTZ, bookmarks, identity, multi-tenant).
+Built by AI agents (Claude/Codex) with human review gates — tests tend to cover happy paths the agent designed.
+
+Domain data:
+{json.dumps(context, default=str)[:60000]}
+
+Write a structured domain QA analysis with FOUR sections:
+
+1. BUG ANALYSIS — categorise the open bugs by theme/severity, note patterns, flag the most critical ones.
+   Also mention if closed bugs hint at recurring issues.
+
+2. E2E COVERAGE — based on the test titles, describe what scenarios ARE covered. Be specific about what user
+   journeys and flows are tested. Grade coverage quality: strong / adequate / thin / missing.
+
+3. COVERAGE GAPS — what important scenarios are NOT covered? Focus on: negative paths, permissions/multi-tenant
+   isolation, concurrency (two operators), external system failure (VMS offline), data edge cases, RTL/locale,
+   accessibility, performance, security. Be specific to this domain.
+
+4. RECOMMENDATIONS — 4-6 concrete actions ranked by impact. Each recommendation must have a type:
+   manual_test (a tester can run this on the dev env today),
+   automation (a new test to write, with which level: ui-e2e / api-e2e / unit),
+   or jira (a Jira issue to file or investigate).
+"""
+        schema = {
+            "type": "object",
+            "properties": {
+                "bug_analysis": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {"type": "string"},
+                        "themes": {"type": "array", "items": {"type": "string"}},
+                        "critical_bugs": {"type": "array", "items": {
+                            "type": "object",
+                            "properties": {"key": {"type": "string"}, "reason": {"type": "string"}},
+                            "required": ["key", "reason"], "additionalProperties": False
+                        }},
+                        "patterns": {"type": "string"},
+                    },
+                    "required": ["summary", "themes", "critical_bugs", "patterns"], "additionalProperties": False
+                },
+                "e2e_coverage": {
+                    "type": "object",
+                    "properties": {
+                        "grade": {"type": "string", "enum": ["strong", "adequate", "thin", "missing"]},
+                        "what_is_covered": {"type": "string"},
+                        "covered_flows": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["grade", "what_is_covered", "covered_flows"], "additionalProperties": False
+                },
+                "coverage_gaps": {"type": "array", "items": {"type": "string"}},
+                "recommendations": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string"},
+                            "type": {"type": "string", "enum": ["manual_test", "automation", "jira"]},
+                            "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                            "detail": {"type": "string"},
+                        },
+                        "required": ["action", "type", "priority", "detail"], "additionalProperties": False
+                    }
+                },
+            },
+            "required": ["bug_analysis", "e2e_coverage", "coverage_gaps", "recommendations"],
+            "additionalProperties": False,
+        }
+        data = await _claude(prompt, schema, max_tokens=8000)
+        data["domain"] = domain
+        data["generated_at"] = datetime.now(timezone.utc).isoformat()
+        data["open_bugs_count"] = len(bugs)
+        data["e2e_test_count"] = len(test_titles)
+        return data
 
 
 _service: Optional[NextGenAIService] = None

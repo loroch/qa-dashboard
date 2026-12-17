@@ -56,13 +56,15 @@ async def _claude(prompt, schema: dict, max_tokens: int = 12000) -> dict:
     if not s.anthropic_api_key:
         raise ValueError("ANTHROPIC_API_KEY is not set")
     client = anthropic.AsyncAnthropic(api_key=s.anthropic_api_key)
-    msg = await client.messages.create(model=AI_MODEL, max_tokens=max_tokens,
-                                       output_config={"format": {"type": "json_schema", "schema": schema}},
-                                       messages=[{"role": "user", "content": prompt}])
+    # Streamed so large outputs (whole repaired scripts) are allowed — the SDK refuses big non-streaming requests.
+    async with client.messages.stream(model=AI_MODEL, max_tokens=max_tokens,
+                                      output_config={"format": {"type": "json_schema", "schema": schema}},
+                                      messages=[{"role": "user", "content": prompt}]) as stream:
+        msg = await stream.get_final_message()
     if msg.stop_reason == "refusal":
         raise RuntimeError("The model declined this request")
     if msg.stop_reason == "max_tokens":
-        raise RuntimeError("The answer was cut off (max_tokens)")
+        raise RuntimeError(f"The answer was cut off — it needed more than {max_tokens} output tokens")
     return json.loads(next((b.text for b in msg.content if getattr(b, "type", "") == "text"), "{}"))
 
 
@@ -474,8 +476,8 @@ OUTPUT
             "required": ["summary", "requirements", "tests", "not_testable", "manual_checks", "script"],
             "additionalProperties": False,
         }
-        data = await _claude(prompt, schema, max_tokens=20000)
-        data["request"] = {"features": features, "instructions": instructions, "issue_key": issue_key.strip().upper() or None,
+        data = await _claude(prompt, schema, max_tokens=64000)
+        data["request"] ={"features": features, "instructions": instructions, "issue_key": issue_key.strip().upper() or None,
                            "allow_writes": bool(allow_writes), "max_tests": max_tests}
         if reqs:
             data["jira"] = {"root": {k: v for k, v in reqs["root"].items() if k != "description"},
@@ -636,7 +638,7 @@ if the UI really behaves differently from the requirement, keep the assertion an
                 "test_id": {"type": "string"}, "fix": {"type": "string"}},
                 "required": ["test_id", "fix"], "additionalProperties": False}}},
             "required": ["script", "changes"], "additionalProperties": False}
-        data = await _claude(content, schema, max_tokens=20000)
+        data = await _claude(content, schema, max_tokens=64000)
         data["repair_of"] = run_id
         data["test_ids"] = [t["id"] for t in failed]
         return data

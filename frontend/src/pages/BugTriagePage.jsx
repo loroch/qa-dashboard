@@ -5,6 +5,7 @@ import { BASE_URL } from '../services/api'
 import {
   Search, X, Loader2, AlertCircle, RefreshCw, ChevronDown,
   Bug, Calendar, Users, Tag, AlertTriangle, CheckCircle2, LayoutList, ClipboardList, UserX, ChevronUp,
+  Check, Star,
 } from 'lucide-react'
 import { SummaryCard } from '../components/cards/SummaryCard'
 
@@ -425,7 +426,7 @@ function PrioritizeCheckbox({ bugKey, checked, onSave }) {
 }
 
 /* ── BugRow ──────────────────────────────────────────────── */
-function BugRow({ bug, meta, saveState, onSave }) {
+function BugRow({ bug, meta, saveState, onSave, isPending, onTogglePending }) {
   const versionOptions  = meta.versions.map(v => ({ value: v.name, label: v.name }))
   const priorityOptions = meta.priorities.map(p => ({ value: p.name, label: p.name }))
   const sprintOptions   = meta.sprints.map(s => ({ value: String(s.id), label: s.name }))
@@ -438,7 +439,18 @@ function BugRow({ bug, meta, saveState, onSave }) {
     <tr className="border-b border-slate-100 hover:bg-slate-50 transition-colors">
       {/* Prioritize */}
       <td className="px-2 py-2 text-center w-8">
-        <PrioritizeCheckbox bugKey={bug.key} checked={isPrioritized} onSave={onSave} />
+        {onTogglePending && !isPrioritized
+          ? (
+            <button
+              onClick={() => onTogglePending(bug.key)}
+              title={isPending ? 'Staged — click to remove' : 'Stage for bulk prioritize'}
+              className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors mx-auto
+                ${isPending ? 'bg-indigo-500 border-indigo-600 text-white' : 'border-slate-300 hover:border-indigo-400 bg-white'}`}>
+              {isPending && <Check className="h-3 w-3" />}
+            </button>
+          )
+          : <PrioritizeCheckbox bugKey={bug.key} checked={isPrioritized} onSave={onSave} />
+        }
       </td>
 
       {/* Key */}
@@ -1172,12 +1184,41 @@ export default function BugTriagePage() {
   const [activeStatuses,  setActiveStatuses] = useState(new Set())
   const [labelFilter,     setLabelFilter]    = useState(new Set())
   const [priorityFilter,  setPriorityFilter] = useState('')
-  const [reporterFilter,  setReporterFilter] = useState('')
-  const [searchText,      setSearchText]     = useState('')
+  const [reporterFilter,      setReporterFilter]      = useState('')
+  const [reporterIndependent, setReporterIndependent] = useState(false)
+  const [searchText,          setSearchText]          = useState('')
   const [sortField,       setSortField]      = useState('created')
+  const bugTableRef = useRef(null)
+  useEffect(() => {
+    if (reporterFilter && bugTableRef.current) {
+      bugTableRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [reporterFilter])
   const [sortDir,         setSortDir]        = useState('desc')
   const [tablePage,       setTablePage]      = useState(1)
   const TABLE_PAGE_SIZE = 50
+  const [pendingPrioritize, setPendingPrioritize] = useState(new Set())
+  const [isBulkSaving,      setIsBulkSaving]      = useState(false)
+
+  const togglePending = useCallback((key) => {
+    setPendingPrioritize(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n })
+  }, [])
+
+  const bulkPrioritize = useCallback(async () => {
+    setIsBulkSaving(true)
+    try {
+      await Promise.all([...pendingPrioritize].map(key =>
+        fetch(`${API}/${key}/label`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label: 'Prioritized', add: true }) })
+      ))
+      const keys = new Set(pendingPrioritize)
+      setLocalBugs(prev => prev ? prev.map(b => keys.has(b.key)
+        ? { ...b, labels: [...new Set([...(b.labels || []), 'Prioritized'])] } : b) : prev)
+      setPendingPrioritize(new Set())
+    } finally {
+      setIsBulkSaving(false)
+    }
+  }, [pendingPrioritize])
 
   /* ── meta */
   const metaQuery = useQuery({
@@ -1209,6 +1250,44 @@ export default function BugTriagePage() {
     enabled: bugEnabled && mode !== 'todo' && mode !== 'misassigned',
     staleTime: 60_000,
   })
+
+  /* accountId for the selected reporter — extracted from localBugs so we use the accountId in JQL, not display name */
+  const reporterAccountId = useMemo(() => {
+    if (!reporterFilter || !localBugs) return null
+    const bug = localBugs.find(b => b.reporter === reporterFilter)
+    return bug?.reporter_id || null
+  }, [reporterFilter, localBugs])
+
+  /* ── reporter-independent fetch: all bugs by this reporter, no scope filter */
+  const [reporterAllBugs, setReporterAllBugs] = useState(null)
+  const [reporterAllLoading, setReporterAllLoading] = useState(false)
+  const [reporterAllError, setReporterAllError] = useState(null)
+
+  useEffect(() => {
+    if (!reporterIndependent || !reporterFilter) {
+      setReporterAllBugs(null)
+      setReporterAllError(null)
+      return
+    }
+    const controller = new AbortController()
+    setReporterAllLoading(true)
+    setReporterAllError(null)
+    const params = { reporter: reporterFilter, days: 30 }
+    if (reporterAccountId) params.reporter_id = reporterAccountId
+    console.log('[reporterIndependent] fetching', params)
+    axios.get(`${API}/bugs`, { params, signal: controller.signal })
+      .then(r => {
+        console.log('[reporterIndependent] got', r.data.bugs?.length, 'bugs')
+        setReporterAllBugs(r.data.bugs || [])
+      })
+      .catch(err => {
+        if (axios.isCancel(err)) return
+        console.error('[reporterIndependent] error', err)
+        setReporterAllError(err.message || 'fetch error')
+      })
+      .finally(() => setReporterAllLoading(false))
+    return () => controller.abort()
+  }, [reporterIndependent, reporterFilter, reporterAccountId])
 
   const todoQuery = useQuery({
     queryKey: ['triage-todo-bugs'],
@@ -1347,6 +1426,14 @@ export default function BugTriagePage() {
   const isFiltered    = activeStatuses.size > 0 || labelFilter.size > 0 || !!priorityFilter || !!reporterFilter || !!searchText.trim()
 
   const filteredBugs = useMemo(() => {
+    // when reporter-independent mode is on and a reporter is selected, use the dedicated reporter fetch
+    if (reporterIndependent && reporterFilter) {
+      if (reporterAllLoading && !reporterAllBugs) {
+        // while loading for the first time, show scoped reporter bugs so table doesn't go blank
+        return (localBugs || []).filter(b => b.reporter === reporterFilter)
+      }
+      return reporterAllBugs || []
+    }
     let list = localBugs || []
     if (activeStatuses.size > 0) list = list.filter(b => activeStatuses.has(b.status))
     if (labelFilter.size > 0)    list = list.filter(b => (b.labels || []).some(l => labelFilter.has(l)))
@@ -1362,9 +1449,11 @@ export default function BugTriagePage() {
       )
     }
     return list
-  }, [localBugs, activeStatuses, labelFilter, priorityFilter, reporterFilter, searchText])
+  }, [localBugs, reporterAllBugs, reporterAllLoading, activeStatuses, labelFilter, priorityFilter, reporterFilter, reporterIndependent, searchText])
 
   const displayBugs = useMemo(() => {
+    // when reporter-independent mode is active, always sort oldest first (age descending)
+    // reporter-independent mode uses the same sort as the rest
     const sorted = [...filteredBugs].sort((a, b) => {
       let av, bv
       if (sortField === 'age' || sortField === 'created') {
@@ -1394,7 +1483,7 @@ export default function BugTriagePage() {
       return 0
     })
     return sorted
-  }, [filteredBugs, sortField, sortDir])
+  }, [filteredBugs, sortField, sortDir, reporterIndependent, reporterFilter])
 
   const totalTablePages = Math.ceil(displayBugs.length / TABLE_PAGE_SIZE)
   const pagedBugs = displayBugs.slice((tablePage - 1) * TABLE_PAGE_SIZE, tablePage * TABLE_PAGE_SIZE)
@@ -1766,9 +1855,20 @@ export default function BugTriagePage() {
               <div className="card">
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-sm font-semibold text-gray-700">By Reporter</h3>
-                  {reporterFilter && (
-                    <button onClick={() => setReporterFilter('')} className="text-xs text-indigo-600 hover:underline">Clear filter</button>
-                  )}
+                  <div className="flex items-center gap-3">
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none" title="When checked: selecting a reporter shows ALL their bugs, ignoring other active filters">
+                      <input
+                        type="checkbox"
+                        checked={reporterIndependent}
+                        onChange={e => setReporterIndependent(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-indigo-600"
+                      />
+                      <span className="text-xs text-slate-500">Ignore other filters</span>
+                    </label>
+                    {reporterFilter && (
+                      <button onClick={() => setReporterFilter('')} className="text-xs text-indigo-600 hover:underline">Clear filter</button>
+                    )}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-3">
                   {byReporter.map(({ reporter, count }) => {
@@ -1797,8 +1897,27 @@ export default function BugTriagePage() {
             )}
 
             {/* Label + Priority filter bar */}
-            {(allLabels.length > 0 || uniquePriorities.length > 0) && (
-              <div className="card">
+            {(allLabels.length > 0 || uniquePriorities.length > 0 || byReporter.length > 0) && (
+              <div className="card space-y-2">
+                {/* Reporter row */}
+                {byReporter.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    <span className="text-xs text-slate-500 shrink-0">Reporter:</span>
+                    {byReporter.map(({ reporter, count }) => (
+                      <button key={reporter}
+                        onClick={() => setReporterFilter(reporterFilter === reporter ? '' : reporter)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border transition-all ${
+                          reporterFilter === reporter
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                        }`}>
+                        {reporter.split(' ')[0]} <span className="opacity-70">({count})</span>
+                      </button>
+                    ))}
+                    {reporterFilter && <button onClick={() => setReporterFilter('')} className="text-xs text-indigo-600 hover:underline ml-1">✕ clear</button>}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-3">
                   <span className="text-xs font-semibold text-slate-500 shrink-0">Filter:</span>
 
@@ -1853,7 +1972,7 @@ export default function BugTriagePage() {
 
                   {isFiltered && (
                     <button
-                      onClick={() => { setActiveStatuses(new Set()); setLabelFilter(new Set()); setPriorityFilter(''); setSearchText('') }}
+                      onClick={() => { setActiveStatuses(new Set()); setLabelFilter(new Set()); setPriorityFilter(''); setReporterFilter(''); setSearchText('') }}
                       className="text-xs text-indigo-600 hover:underline"
                     >
                       Clear all — showing {displayBugs.length} of {totalBugs}
@@ -1865,20 +1984,28 @@ export default function BugTriagePage() {
 
             {/* Bug table */}
             {displayBugs.length > 0 ? (
-              <div className="card p-0 overflow-hidden">
+              <div ref={bugTableRef} className="card p-0 overflow-hidden">
                 <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
                   <p className="text-sm font-semibold text-gray-700">
-                    {isFiltered
-                      ? `Bugs — filtered`
-                      : mode === 'date'
-                        ? `Bugs opened in last ${days} days`
-                        : mode === 'version'
-                          ? `Bugs — ${selectedVersion}`
-                          : `Bugs by Epic`
+                    {reporterIndependent && reporterFilter
+                      ? <span className="flex items-center gap-1.5">
+                          {reporterAllLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />}
+                          All bugs by {reporterFilter.split(' ')[0]}
+                          {reporterAllError && <span className="text-red-500 text-xs">({reporterAllError})</span>}
+                        </span>
+                      : isFiltered
+                        ? `Bugs — filtered`
+                        : mode === 'date'
+                          ? `Bugs opened in last ${days} days`
+                          : mode === 'version'
+                            ? `Bugs — ${selectedVersion}`
+                            : `Bugs by Epic`
                     }
                   </p>
-                  <span className="text-xs text-gray-400">
+                  <span className="text-xs text-gray-400 flex items-center gap-1">
+                    {reporterIndependent && reporterAllLoading && <Loader2 className="h-3 w-3 animate-spin" />}
                     {isFiltered ? `${displayBugs.length} of ${totalBugs}` : displayBugs.length} bug{displayBugs.length !== 1 ? 's' : ''}
+                    {reporterIndependent && reporterFilter && !reporterAllLoading && reporterAllBugs && <span className="text-indigo-500 ml-1">· all by {reporterFilter.split(' ')[0]}</span>}
                   </span>
                 </div>
                 <div className="overflow-x-auto">
@@ -1908,6 +2035,8 @@ export default function BugTriagePage() {
                           meta={meta}
                           saveState={saveState}
                           onSave={handleSave}
+                          isPending={pendingPrioritize.has(bug.key)}
+                          onTogglePending={togglePending}
                         />
                       ))}
                     </tbody>
@@ -1937,6 +2066,24 @@ export default function BugTriagePage() {
           </>
         )}
       </div>
+
+      {/* Bulk prioritize floating bar */}
+      {pendingPrioritize.size > 0 && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 bg-indigo-700 text-white rounded-xl shadow-2xl px-5 py-3 text-sm">
+          <Star className="h-4 w-4 text-amber-300 shrink-0" />
+          <span>{pendingPrioritize.size} bug{pendingPrioritize.size !== 1 ? 's' : ''} staged to prioritize</span>
+          <button
+            onClick={bulkPrioritize}
+            disabled={isBulkSaving}
+            className="flex items-center gap-1.5 bg-white text-indigo-700 rounded-lg px-3 py-1.5 font-semibold text-xs hover:bg-indigo-50 transition-colors disabled:opacity-60">
+            {isBulkSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+            Mark all as Prioritized
+          </button>
+          <button onClick={() => setPendingPrioritize(new Set())} className="text-indigo-200 hover:text-white text-xs ml-1">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   )
 }

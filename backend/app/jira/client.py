@@ -175,6 +175,7 @@ class JiraClient:
                 "id": t["id"],
                 "name": t["name"],
                 "to_status": t.get("to", {}).get("name", ""),
+                "to_cat": (t.get("to", {}).get("statusCategory") or {}).get("key", ""),
             }
             for t in data.get("transitions", [])
         ]

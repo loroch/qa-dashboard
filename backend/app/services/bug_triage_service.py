@@ -208,6 +208,33 @@ class BugTriageService:
 
         return await self.cache.get_or_fetch(cache_key, fetch, ttl=180)
 
+    async def get_bugs_by_reporter(
+        self,
+        reporter_name: str,
+        reporter_id: str | None = None,
+        days: int | None = None,
+        force_refresh: bool = False,
+    ) -> list[dict]:
+        """TMT0 bugs reported by a specific person (no epic/version scope filter).
+        Prefers accountId JQL when reporter_id is supplied; falls back to display name.
+        Optional days limit restricts to last N days."""
+        slug = f"{reporter_id or reporter_name}:{days or 'all'}"
+        cache_key = f"triage:reporter:{hashlib.md5(slug.encode()).hexdigest()[:12]}"
+        if force_refresh:
+            self.cache.invalidate(cache_key)
+
+        async def fetch():
+            reporter_clause = (
+                f'reporter in ({reporter_id})' if reporter_id
+                else f'reporter = "{reporter_name}"'
+            )
+            date_clause = f' AND created >= "-{days}d"' if days else ''
+            jql = f'project = TMT0 AND issuetype = Bug AND {reporter_clause}{date_clause} ORDER BY created DESC'
+            raw = await self.jira.search_issues(jql, fields=BUG_FIELDS, max_total=500)
+            return [_fmt_bug(i, self.jira_base_url) for i in raw]
+
+        return await self.cache.get_or_fetch(cache_key, fetch, ttl=180)
+
     async def get_qa_assignments(self, assignee_ids: list[str], force_refresh: bool = False) -> list[dict]:
         """All TMT0 issues (any type) assigned to QA team members."""
         if not assignee_ids:

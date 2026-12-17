@@ -372,6 +372,33 @@ class ClassicLabRunORM(Base):
     finished_at = Column(DateTime, nullable=True)
 
 
+class VersionValidationORM(Base):
+    """Version Validation tab: one AI validation (K1 AI-Dev framework skills) of a TMT0 bug or story on an environment."""
+    __tablename__ = "version_validations"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    issue_key = Column(String(50), nullable=False, index=True)
+    kind = Column(String(10), nullable=False)                  # bug | story
+    issue_type = Column(String(50), nullable=True)
+    summary = Column(String(500), nullable=True)
+    version = Column(String(200), nullable=True, index=True)
+    env_id = Column(String(50), nullable=True)
+    branch = Column(String(200), nullable=True)
+    status = Column(String(30), default="queued", index=True)  # queued|analysing|awaiting_approval|running|judging|done|error
+    allow_writes = Column(Integer, default=1)
+    progress = Column(Text, nullable=True)                     # JSON list of step lines
+    issue_json = Column(Text, nullable=True)                   # intake brief
+    plan_json = Column(Text, nullable=True)                    # criteria + checks (+ approval) + script
+    analysis_json = Column(Text, nullable=True)                # bug: debugger diagnosis + code evidence
+    runs_json = Column(Text, nullable=True)                    # classic lab runs (kind=vval)
+    result_json = Column(Text, nullable=True)                  # verdict, coverage matrix, bugs, suggested status
+    manual_json = Column(Text, nullable=True)                  # manual check results entered by QA
+    jira_json = Column(Text, nullable=True)                    # Jira actions taken from the tab
+    framework_json = Column(Text, nullable=True)               # k1-core version + source used
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 # Engine and session factory
 _engine = None
 _session_factory = None

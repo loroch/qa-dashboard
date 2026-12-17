@@ -16,7 +16,7 @@ from app.config import get_settings
 from app.database.db import init_db
 from app.services.changelog_service import get_changelog_service
 from app.services.dashboard_service import get_dashboard_service
-from app.api.routes import dashboard, changelog, export, jira_meta, zoho, coverage, test_generator, anomaly, test_plans, release_notes, investigation, bug_triage, bug_reporter, mexico_qa, kone, automation, sprint_planning, auth, activity, env_validation, bi, nextgen, bug_validation, handover, classic
+from app.api.routes import dashboard, changelog, export, jira_meta, zoho, coverage, test_generator, anomaly, test_plans, release_notes, investigation, bug_triage, bug_reporter, mexico_qa, kone, automation, sprint_planning, auth, activity, env_validation, bi, nextgen, bug_validation, handover, classic, version_validation
 
 logging.basicConfig(
     level=logging.INFO,
@@ -43,6 +43,8 @@ async def lifespan(app: FastAPI):
     await get_classic_lab_service().mark_interrupted()
     from app.services.bug_validation_service import get_bug_validation_service
     await get_bug_validation_service().mark_interrupted()
+    from app.services.version_validation_service import get_version_validation_service
+    await get_version_validation_service().mark_interrupted()
 
     # Seed initial changelog
     changelog_svc = get_changelog_service()
@@ -190,6 +192,7 @@ app.include_router(nextgen.router)
 app.include_router(bug_validation.router)
 app.include_router(handover.router)
 app.include_router(classic.router)
+app.include_router(version_validation.router)
 
 
 @app.get("/health")

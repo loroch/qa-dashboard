@@ -2,7 +2,7 @@ import { NavLink } from 'react-router-dom'
 import {
   LayoutDashboard, CheckSquare, Users, AlertTriangle,
   Bug, Clock, TrendingUp, History, Ticket, BarChart2, FlaskConical, PlayCircle, Zap, Layers, ClipboardList, FileText, GitBranch, PenLine, Target, Globe, CalendarDays,
-  Moon, Sun, LogOut, ShieldCheck, UserCircle2, Activity, Flame, PieChart, Rocket, BugPlay, PackageCheck, Monitor
+  Moon, Sun, LogOut, ShieldCheck, UserCircle2, Activity, Flame, PieChart, Rocket, BugPlay, PackageCheck, Monitor, FileBarChart, ListChecks
 } from 'lucide-react'
 import { useDarkMode } from '../../hooks/useDarkMode'
 
@@ -22,11 +22,13 @@ const ALL_NAV = [
   { to: '/zoho-reports',   label: 'Zoho Reports',     icon: BarChart2,       roles: ['admin'] },
   // Kept in the middle of the list and drawn framed in amber: the main NextGen workspace
   { to: '/nextgen',        label: 'NextGen QA Hub',   icon: Rocket,          roles: ['admin'], highlight: true },
+  { to: '/mgmt-brief',     label: 'Management Brief',  icon: FileBarChart,    roles: ['admin'] },
   { to: '/classic',        label: 'Classic K1 QA Hub', icon: Monitor,        roles: ['admin'] },
   { to: '/coverage',       label: 'Test Coverage',    icon: FlaskConical,    roles: ['admin', 'qa'] },
   { to: '/automation',     label: 'Automation',       icon: PlayCircle,      roles: ['admin'] },
   { to: '/validation',     label: 'Validation Portal', icon: ShieldCheck,    roles: ['admin'] },
   { to: '/bug-validation', label: 'Bug Validation',   icon: BugPlay,         roles: ['admin'] },
+  { to: '/version-validation', label: 'Version Validation', icon: ListChecks, roles: ['admin'] },
   { to: '/handover',      label: 'Handover',          icon: PackageCheck,    roles: ['admin'] },
   { to: '/bi',             label: 'BI Analytics',     icon: PieChart,        roles: ['admin'] },
   { to: '/test-plans',     label: 'Test Plans',       icon: ClipboardList,   roles: ['admin'] },

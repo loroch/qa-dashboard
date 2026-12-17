@@ -61,11 +61,20 @@ async def get_bugs(
     days:        Optional[int] = Query(None, description="Last N days (7, 14, 30)"),
     creators:    Optional[str] = Query(None, description="Comma-separated reporter accountIds"),
     fix_version: Optional[str] = Query(None, description="Fix version name"),
+    reporter:    Optional[str] = Query(None, description="Reporter display name — returns all their bugs, no scope filter"),
+    reporter_id: Optional[str] = Query(None, description="Reporter accountId — preferred over display name for JQL"),
     refresh:     bool          = Query(False),
 ):
     svc = get_bug_triage_service()
     try:
-        if fix_version and epic_keys:
+        if reporter or reporter_id:
+            bugs = await svc.get_bugs_by_reporter(
+                reporter_name=(reporter or "").strip(),
+                reporter_id=(reporter_id or "").strip() or None,
+                days=days,
+                force_refresh=refresh,
+            )
+        elif fix_version and epic_keys:
             keys = [k.strip().upper() for k in epic_keys.split(",") if k.strip()]
             bugs = await svc.get_bugs_by_version_and_epics(fix_version, keys, force_refresh=refresh)
         elif epic_keys:
@@ -79,7 +88,7 @@ async def get_bugs(
             creator_list = [c.strip() for c in creators.split(",") if c.strip()] if creators else None
             bugs = await svc.get_bugs_by_date(days, creators=creator_list, force_refresh=refresh)
         else:
-            raise HTTPException(status_code=400, detail="Provide epic_keys, fix_version, or days")
+            raise HTTPException(status_code=400, detail="Provide epic_keys, fix_version, days, or reporter")
         return {"bugs": bugs, "total": len(bugs)}
     except HTTPException:
         raise

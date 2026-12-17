@@ -148,6 +148,14 @@ async def briefing():
     return await _guard(get_nextgen_ai_service().briefing(), "Briefing")
 
 
+@router.post("/ai/domain-analysis")
+async def domain_analysis(body: dict):
+    domain = (body.get("domain") or "").strip()
+    if not domain:
+        raise HTTPException(status_code=400, detail="domain is required")
+    return await _guard(get_nextgen_ai_service().domain_analysis(domain), "Domain analysis")
+
+
 @router.post("/ai/alt-tests")
 async def alt_tests(req: AltTestsRequest):
     return await _guard(get_nextgen_ai_service().alt_tests(req.issue_key, req.domain, req.provider, req.extra),
@@ -158,7 +166,49 @@ async def alt_tests(req: AltTestsRequest):
 async def lab_script(body: dict):
     if not body.get("issue_key"):
         raise HTTPException(status_code=400, detail="issue_key is required")
-    return await _guard(get_nextgen_ai_service().lab_script(body["issue_key"]), "Script generation")
+    provider = (body.get("provider") or "claude").lower()
+    if provider not in ("claude", "grok"):
+        raise HTTPException(status_code=400, detail="provider must be claude or grok")
+    return await _guard(get_nextgen_ai_service().lab_script(body["issue_key"], provider), "Script generation")
+
+
+@router.post("/ai/advisor-test-code")
+async def advisor_test_code(body: dict):
+    test = body.get("test") or {}
+    if not test.get("title"):
+        raise HTTPException(status_code=400, detail="test is required")
+    return await _guard(get_nextgen_ai_service().advisor_test_code(
+        test, (body.get("issue_key") or "").strip().upper() or None, body.get("domain") or None,
+        (body.get("provider") or "claude").lower()), "Test code generation")
+
+
+# ── Ticket status after a Lab run: Jira status + transitions, and the status change (explicit user action) ──
+
+@router.get("/jira/issue/{key}/status")
+async def jira_issue_status(key: str):
+    from app.jira.client import get_jira_client
+    key = key.strip().upper()
+
+    async def load():
+        jira = get_jira_client()
+        issue = await jira.get_issue(key, ["status", "summary"])
+        f = issue.get("fields") or {}
+        st = f.get("status") or {}
+        return {"key": key, "summary": f.get("summary") or "", "status": st.get("name") or "",
+                "status_cat": (st.get("statusCategory") or {}).get("key") or "",
+                "transitions": await jira.get_transitions(key)}
+    return await _guard(load(), "Jira status")
+
+
+@router.post("/jira/issue/{key}/transition")
+async def jira_issue_transition(key: str, body: dict):
+    """Change the ticket's Jira status — only from an explicit click in the Lab (the UI confirms first)."""
+    from app.services.version_validation_service import get_version_validation_service
+    tid = str(body.get("transition_id") or "").strip()
+    if not tid:
+        raise HTTPException(status_code=400, detail="transition_id is required")
+    return await _guard(get_version_validation_service().transition_issue(key, tid, body.get("comment") or ""),
+                        "Jira transition")
 
 
 @router.post("/lab/runs/epic/{epic_key}")
@@ -269,6 +319,19 @@ class LabRunRequest(BaseModel):
     issue_key: Optional[str] = None
     kind: str = "script"
     routes: Optional[list[str]] = None
+
+
+@router.get("/management-brief")
+async def get_last_management_brief():
+    """Return the last generated management brief (cached)."""
+    return await get_nextgen_ai_service().last_management_brief() or {}
+
+
+@router.post("/management-brief")
+async def generate_management_brief(body: dict):
+    """Generate a new management brief from the Slack feed for the last N days."""
+    days = int(body.get("days") or 7)
+    return await _guard(get_nextgen_ai_service().management_brief(days), "Management brief")
 
 
 @router.get("/lab/templates")
