@@ -8,6 +8,7 @@ import {
   Settings, Loader2, CheckCircle2, XCircle, AlertTriangle, Info, GitMerge, ExternalLink, X, Search, Play,
   Wand2, Copy, RefreshCw, Rocket, CircleDot, Palette, Send, FileCode2,
   ChevronDown, ChevronRight, Plus, Trash2, ClipboardList, BookOpen, FileText,
+  Bug, ClipboardCheck,
 } from 'lucide-react'
 
 // Snapshot builds, AI calls and lab runs are slow
@@ -32,9 +33,9 @@ function ago(iso) {
 const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '—')
 
 const TABS = [
-  ['overview', 'Overview', LayoutDashboard], ['trace', 'Requirements & Releases', ListChecks], ['ux', 'UX Reference', Palette],
+  ['overview', 'Overview', LayoutDashboard], ['epicqa', 'Epic QA', ClipboardCheck], ['trace', 'Requirements & Releases', ListChecks], ['ux', 'UX Reference', Palette],
   ['domains', 'Domains & Risk', ShieldAlert], ['tests', 'Tests & Coverage', FlaskConical],
-  ['env', 'Environment', Server], ['lab', 'Playwright Lab', PlayCircle], ['advisor', 'AI Test Advisor', Sparkles],
+  ['env', 'Environment', Server], ['lab', 'Playwright Lab', PlayCircle], ['advisor', 'AI Test Advisor', Sparkles], ['generated', 'Generated tests', Wand2],
   ['slack', 'Slack', MessageSquare], ['alerts', 'Notifications', Bell], ['settings', 'Settings', Settings],
 ]
 
@@ -312,6 +313,8 @@ export default function NextGenHubPage() {
   const [openIssue, setOpenIssue] = useState(null)
   const [labDraft, setLabDraft] = useState(null)        // {name, script, issue_key} pushed from other tabs
   const [advisorTarget, setAdvisorTarget] = useState(null)
+  const [genBatch, setGenBatch] = useState(null)
+  const [epicQaKey, setEpicQaKey] = useState(null)
   useEffect(() => { try { localStorage.setItem('ng-tab', tab) } catch { /* private mode */ } }, [tab])
 
   const snapQ = useQuery({
@@ -336,6 +339,8 @@ export default function NextGenHubPage() {
     snap, jiraBase, openIssue: setOpenIssue, goTab: setTab,
     toLab: (d) => { setLabDraft(d); setTab('lab') },
     toAdvisor: (t) => { setAdvisorTarget(t); setTab('advisor') },
+    toGenerated: (id) => { setGenBatch(id); setTab('generated') },
+    toEpicQa: (k) => { setEpicQaKey(k); setTab('epicqa') },
   }
 
   return (
@@ -388,6 +393,7 @@ export default function NextGenHubPage() {
         ) : (
           <>
             {tab === 'overview' && <Overview {...ctx} />}
+            {tab === 'epicqa' && <EpicQA {...ctx} epicKey={epicQaKey} />}
             {tab === 'trace' && <Trace {...ctx} />}
             {tab === 'ux' && <UxTab {...ctx} />}
             {tab === 'domains' && <Domains {...ctx} />}
@@ -395,6 +401,7 @@ export default function NextGenHubPage() {
             {tab === 'env' && <Environment {...ctx} />}
             {tab === 'lab' && <Lab {...ctx} draft={labDraft} clearDraft={() => setLabDraft(null)} />}
             {tab === 'advisor' && <Advisor {...ctx} target={advisorTarget} />}
+            {tab === 'generated' && <GeneratedTests {...ctx} batchId={genBatch} />}
             {tab === 'slack' && <Slack {...ctx} />}
             {tab === 'alerts' && <Alerts {...ctx} />}
             {tab === 'settings' && <SettingsTab />}
@@ -986,7 +993,7 @@ function EpicsReport({ rows, base, filterText }) {
   )
 }
 
-function EpicsCard({ snap, jiraBase, openIssue }) {
+function EpicsCard({ snap, jiraBase, openIssue, toEpicQa }) {
   const [eq, setEq] = useState('')
   const [eDom, setEDom] = useState('')
   const [eProg, setEProg] = useState('')
@@ -1130,7 +1137,11 @@ function EpicsCard({ snap, jiraBase, openIssue }) {
                      {e.ready_for_test > 0 && <span className="text-[10px] text-blue-600">+{e.ready_for_test} RFT</span>}
                    </span>),
                  <EpicBugs epic={e} base={jiraBase} />,
-                 <RunEpicButton epicKey={e.key} testsCount={e.tests ?? 0} />,
+                 <span className="flex items-center gap-1.5">
+                   {toEpicQa && <button className="btn-primary text-[11px] px-2 py-0.5 flex items-center gap-1 whitespace-nowrap" title="Open Epic QA: what is ready, generate (Claude / Grok), run, bugs, close the epic"
+                                        onClick={ev => { ev.stopPropagation(); toEpicQa(e.key) }}><ClipboardCheck className="h-3 w-3" />Epic QA</button>}
+                   <RunEpicButton epicKey={e.key} testsCount={e.tests ?? 0} />
+                 </span>,
                  <span className="flex gap-1.5">
                    <SendToSlack context={ctx} title={`${e.key}: ${e.summary.slice(0, 60)}`} />
                    <AddToJira issueKey={e.key} summary={e.summary} context={ctx} />
@@ -1157,7 +1168,7 @@ function ReleaseEpics({ r, snap, base }) {
   )
 }
 
-function Trace({ snap, jiraBase, openIssue }) {
+function Trace({ snap, jiraBase, openIssue, toEpicQa }) {
   const [q, setQ] = useState('')
   const [type, setType] = useState('')
   const [cat, setCat] = useState('open')
@@ -1229,7 +1240,7 @@ function Trace({ snap, jiraBase, openIssue }) {
         <p className="text-xs text-gray-500 mt-2">With code = a merged MR names the ticket. On env = that code is in the SHA the environment runs. Validated = a passing Playwright Lab run for the ticket.</p>
       </Card>
 
-      <EpicsCard snap={snap} jiraBase={jiraBase} openIssue={openIssue} />
+      <EpicsCard snap={snap} jiraBase={jiraBase} openIssue={openIssue} toEpicQa={toEpicQa} />
 
       <Card title={`Tickets (${fmtN(rows.length)})`} icon={ListChecks}>
         <div className="flex flex-wrap gap-2 mb-3 items-center">
@@ -2593,12 +2604,175 @@ function FullPlanPanel({ script, kind, ticketsCovered }) {
 }
 
 // ---- After a Lab run on a ticket: its Jira status, the status change (explicit, confirmed) and the Slack update
-function TicketStatusPanel({ run, jiraBase }) {
+// File a K1NG bug for a failed Lab run, then announce it in Slack. Prefilled from the AI bug draft when
+// "Explain failure" produced one, otherwise from the failed steps. Nothing is written until you confirm.
+const BUG_PRIOS = ['Highest', 'High', 'Medium', 'Low', 'Lowest']
+const SEV_PRIO = { critical: 'Highest', high: 'High', medium: 'Medium', low: 'Low' }
+
+// plain-text evidence block for the Jira bug: how it was tested and the API proof
+function evidenceText(run, repro) {
+  const ev = failureEvidence(run)
+  const m = ev.mode
+  const out = ['--- Evidence (NextGen QA Hub) ---',
+    `How: Playwright + Chromium · browser UI: ${m.uiLabel}${m.opens.length ? ` (${m.opens.join(', ')})` : ''} · API calls: ${m.apiAny ? 'yes' : 'no'}${m.mocks ? ' · mocked responses' : ''}`,
+    `Result: ${ev.steps.filter(s => s.ok).length}/${ev.steps.length} steps ok${ev.tests.length ? `, ${ev.tests.filter(t => t.ok).length}/${ev.tests.length} checks ok` : ''} · failure type: ${ev.kind[0]}`]
+  ev.tests.filter(t => !t.ok).forEach(t => out.push(`Failed check ${t.id}: ${t.title} — ${t.error || ''}`))
+  if (ev.proof.length) {
+    out.push('', 'API calls at the failure:')
+    ev.proof.slice(0, 5).forEach(c => out.push(`${c.m} ${c.p} -> ${c.blocked ? 'blocked (read-only)' : c.s}${c.req ? `\n  request: ${c.req.slice(0, 300)}` : ''}\n  response: ${(c.res || '').slice(0, 500)}`))
+  }
+  if (ev.first?.url) out.push('', `Page at failure: ${ev.first.url}`)
+  const fx = repro?.context?.fix
+  if (fx) {
+    const v = reproVerdict(repro, run.status, ev)
+    out.push('', `Reproduction verdict: ${v ? v[1] : '-'}`, `Fix state: ${fx.state} · build on k1-ng-dev ${(fx.deployed_sha || '?').slice(0, 9)}`)
+    fx.commits.forEach(c => out.push(`- ${c.short} ${c.subject} · ${c.on_deploy_branch ? 'merged' : 'branch only'} · ${c.deployed ? 'deployed' : c.deployed === false ? 'NOT deployed' : 'deploy unknown'}${c.url ? ` · ${c.url}` : ''}`))
+    if (repro.repro_steps?.length) out.push('', 'Reproduction steps replayed:', ...repro.repro_steps.map((r, k) => `${k + 1}. ${r.step} (source: ${r.source})`))
+    if (repro.expected_after_fix) out.push(`Expected after the fix: ${repro.expected_after_fix}`)
+  }
+  return out.join('\n')
+}
+
+function FileBugPanel({ run, jiraBase, repro }) {
+  const qc = useQueryClient()
+  const x = run.result?.explanation
+  const draft = x?.bug?.title ? x.bug : null
+  const steps = run.result?.steps || []
+  const failed = steps.filter(s => !s.ok)
+  const filed = run.result?.bug_filed
+  const chans = useQuery({ queryKey: ['ng-slack-channels'], queryFn: () => get('/slack/channels'), staleTime: 600000 })
+  const initial = () => draft
+    ? { summary: draft.title, description: `${bugText(draft, run)}\n\n${evidenceText(run, repro)}`, priority: SEV_PRIO[(draft.severity || '').toLowerCase()] || 'Medium' }
+    : { summary: `${run.issue_key ? `${run.issue_key}: ` : ''}${failed[0]?.name || run.name} fails on k1-ng-dev`,
+        description: [`Found by NextGen QA Hub lab run #${run.id} on ${run.env_url}${run.issue_key ? ` (${run.issue_key})` : ''}`, '',
+          'Failed steps:', ...failed.map(s => `- ${s.name}: ${s.error || 'failed'}${s.url ? ` (${s.url})` : ''}`), '',
+          'Expected: the step passes.', `Actual: ${failed[0]?.error || run.result?.error || 'the step failed'}`, '', evidenceText(run, repro)].join('\n'),
+        priority: 'Medium' }
+  const [open, setOpen] = useState(false)
+  const [f, setF] = useState(initial)
+  useEffect(() => { if (!open) setF(initial()) }, [draft?.title, run.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [shot, setShot] = useState(true)
+  const [link, setLink] = useState(true)
+  const [toSlack, setToSlack] = useState(true)
+  const [channel, setChannel] = useState(() => localStorage.getItem('ng-lab-bug-slack-channel') || localStorage.getItem('ng-lab-slack-channel') || '')
+  useEffect(() => { if (channel) localStorage.setItem('ng-lab-bug-slack-channel', channel) }, [channel])
+  const chName = (chans.data?.channels || []).find(c => c.id === channel)?.name || channel
+  const slackText = (b) => [
+    `:beetle: *New bug ${b.key}* — ${b.summary}`,
+    `Priority ${f.priority} · found by Playwright Lab run #${run.id} on k1-ng-dev (${run.status})${run.issue_key ? ` while testing *${run.issue_key}*` : ''}`,
+    ...(failed.length ? [`Failed: ${failed.slice(0, 3).map(s => s.name).join('; ')}`] : []),
+    b.url,
+  ].join('\n')
+  const [result, setResult] = useState(null)
+  const fileBug = useMutation({
+    mutationFn: async () => {
+      const b = await post(`/lab/runs/${run.id}/bug`, { ...f, attach_screenshot: shot, link })
+      const sl = toSlack && channel && !b.already_filed ? await trySlack(channel, slackText(b)) : { slack: false, slackErr: null }
+      return { ...b, ...sl }
+    },
+    onSuccess: (b) => { setResult(b); qc.invalidateQueries({ queryKey: ['ng-lab-run', run.id] }) },
+  })
+  const resend = useMutation({ mutationFn: (b) => post('/slack/send', { channel_id: channel, text: slackText(b) }) })
+  const confirmFile = () => window.confirm(`Create a Bug in Jira K1NG?\n\n${f.summary}\nPriority ${f.priority}`
+    + `${link && run.issue_key ? `\nLinked (Relates) to ${run.issue_key}` : ''}${shot ? '\nWith the failure screenshot' : ''}`
+    + `${toSlack && channel ? `\nThen announce it in #${chName}` : ''}`) && fileBug.mutate()
+  const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
+  const done = result && !result.already_filed ? result : filed
+  const [vLabel, vTone] = x ? (VERDICT[x.verdict] || VERDICT.unclear) : []
+
+  if (done) return (
+    <div className="border border-red-200 dark:border-red-900 rounded p-3 text-xs space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <Bug className="h-4 w-4 text-red-500" /><span className="font-semibold">Bug filed</span>
+        <a className="font-mono text-brand-600 underline" href={done.url || `${jiraBase}/browse/${done.key}`} target="_blank" rel="noreferrer">{done.key}</a>
+        <span className="flex-1 truncate">{done.summary}</span>
+        {result?.slack && <Pill tone="green">posted to #{chName}</Pill>}
+      </div>
+      {done.linked_to && <p className="text-gray-500">Relates to {done.linked_to}{done.fix_versions?.length ? ` · fix version ${done.fix_versions.join(', ')}` : ''}</p>}
+      {!!result?.notes?.length && <p className="text-amber-700">{result.notes.join(' · ')}</p>}
+      <SlackWarn err={result?.slackErr} />
+      <div className="flex flex-wrap items-center gap-2">
+        <select className={sel} value={channel} onChange={e => setChannel(e.target.value)}>
+          <option value="">— Slack channel —</option>
+          {(chans.data?.channels || []).map(c => <option key={c.id} value={c.id}>#{c.name}</option>)}
+        </select>
+        <button className="btn-secondary text-xs flex items-center gap-1" disabled={!channel || resend.isPending}
+                onClick={() => window.confirm(`Post ${done.key} to #${chName}?`) && resend.mutate(done)}>
+          {resend.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}{result?.slack ? 'Post to Slack again' : 'Post to Slack'}</button>
+        {resend.isSuccess && <Pill tone="green">posted</Pill>}
+      </div>
+      <ErrorBox error={resend.error} />
+    </div>
+  )
+
+  return (
+    <div className="border border-red-200 dark:border-red-900 rounded p-3 text-xs space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Bug className="h-4 w-4 text-red-500" /><span className="font-semibold flex-1">Open a bug for this failure</span>
+        {x && <Pill tone={vTone}>AI: {vLabel}</Pill>}
+        <button className="btn-secondary text-xs" onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Prepare bug'}</button>
+      </div>
+      {x && x.verdict !== 'product_bug' && <p className="text-amber-700">The failure analysis says this is <b>{vLabel}</b>, not a product bug — check before filing.</p>}
+      {!x && <p className="text-gray-500">Tip: run <b>Explain failure</b> first — its bug draft (steps, expected, actual) fills this form.</p>}
+      {open && (
+        <>
+          <input className={`${sel} w-full`} value={f.summary} onChange={e => setF(v => ({ ...v, summary: e.target.value }))} placeholder="Bug summary" />
+          <textarea className={`${sel} w-full font-mono`} rows={8} value={f.description} onChange={e => setF(v => ({ ...v, description: e.target.value }))} />
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1">Priority
+              <select className={sel} value={f.priority} onChange={e => setF(v => ({ ...v, priority: e.target.value }))}>{BUG_PRIOS.map(p => <option key={p}>{p}</option>)}</select></label>
+            {run.issue_key && <label className="flex items-center gap-1"><input type="checkbox" checked={link} onChange={e => setLink(e.target.checked)} />link to {run.issue_key} (fix version taken from it)</label>}
+            <label className="flex items-center gap-1"><input type="checkbox" checked={shot} onChange={e => setShot(e.target.checked)} />attach the failure screenshot</label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1"><input type="checkbox" checked={toSlack} onChange={e => setToSlack(e.target.checked)} />notify Slack about the new bug</label>
+            <select className={sel} value={channel} onChange={e => setChannel(e.target.value)}>
+              <option value="">— Slack channel —</option>
+              {(chans.data?.channels || []).map(c => <option key={c.id} value={c.id}>#{c.name}</option>)}
+            </select>
+            {chans.isLoading && <Loader2 className="h-3 w-3 animate-spin" />}
+          </div>
+          {toSlack && <pre className="bg-gray-50 dark:bg-slate-900 rounded p-2 whitespace-pre-wrap text-[11px] text-gray-700 dark:text-slate-300">{slackText({ key: 'K1NG-…', summary: f.summary, url: `${jiraBase}/browse/K1NG-…` })}</pre>}
+          <button className="btn-primary text-xs flex items-center gap-1" disabled={!f.summary.trim() || fileBug.isPending || (toSlack && !channel)} onClick={confirmFile}>
+            {fileBug.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bug className="h-3.5 w-3.5" />}
+            File bug in Jira{toSlack && channel ? ' + notify Slack' : ''}</button>
+          <ErrorBox error={fileBug.error} />
+        </>
+      )}
+    </div>
+  )
+}
+
+// Status choices for a K1NG ticket/epic: Jira's direct transitions, plus later workflow statuses (Cleared, Done) that
+// Jira only reaches step by step — those are walked by POST /jira/issue/{key}/move-to (never via Deleted).
+const FORWARD = ['customs', 'cleared', 'done']
+function statusOptions(trans) {
+  const direct = trans.map(t => ({ value: `t:${t.id}`, label: t.to_status || t.name, via: t.name && t.to_status && t.name !== t.to_status ? t.name : '', t }))
+  const have = new Set(direct.map(o => o.label.toLowerCase()))
+  const extra = ['Cleared', 'Done'].filter(x => !have.has(x.toLowerCase()))
+    .map(x => ({ value: `to:${x}`, label: x, via: x === 'Done' ? 'Customs → Cleared → Done' : 'Customs → Cleared', multi: true }))
+  return [...direct, ...extra]
+}
+async function trySlack(channel, text) {
+  try { await post('/slack/send', { channel_id: channel, text }); return { slack: true, slackErr: null } }
+  catch (e) { return { slack: false, slackErr: errText(e) } }
+}
+const SlackWarn = ({ err }) => err ? (
+  <p className="text-amber-700 dark:text-amber-300 flex items-start gap-1"><AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+    <span>Jira was updated, but the Slack post failed: <b>{err}</b>
+      {/missing_scope|not_in_channel|channel_not_found/.test(err) && <> — the hub's Slack app needs the <code>chat:write</code> scope (Slack app → OAuth &amp; Permissions → add it, reinstall) and must be invited to the channel (<code>/invite @nextgen_qa_hub</code>).</>}</span></p>) : null
+
+async function applyStatus(key, opt, comment) {
+  if (opt.multi) return post(`/jira/issue/${key}/move-to`, { target: opt.label, comment })
+  return post(`/jira/issue/${key}/transition`, { transition_id: opt.t.id, comment })
+}
+
+function TicketStatusPanel({ run, jiraBase, onMoved, approve = false }) {
   const key = run.issue_key
   const qc = useQueryClient()
   const st = useQuery({ queryKey: ['ng-jira-status', key], queryFn: () => get(`/jira/issue/${key}/status`) })
   const chans = useQuery({ queryKey: ['ng-slack-channels'], queryFn: () => get('/slack/channels'), staleTime: 600000 })
-  const [tid, setTid] = useState('')
+  const [val, setVal] = useState('')
   const [comment, setComment] = useState(true)
   const [toSlack, setToSlack] = useState(true)
   const [channel, setChannel] = useState(() => localStorage.getItem('ng-lab-slack-channel') || '')
@@ -2609,50 +2783,55 @@ function TicketStatusPanel({ run, jiraBase }) {
   const okN = steps.filter(s => s.ok).length
   const failedNames = steps.filter(s => !s.ok).map(s => s.name)
   const trans = st.data?.transitions || []
+  const opts = useMemo(() => statusOptions(trans), [trans])
   const suggested = useMemo(() => {
-    if (!trans.length) return null
+    if (!opts.length) return null
     // K1NG: Inspection → Customs (QA passed) → Cleared → Done; never suggest Deleted
-    const by = (re) => trans.find(t => re.test(t.to_status || t.name))
-    return passed ? (by(/^customs$/i) || by(/^cleared$/i) || by(/^done$/i) || null)
-                  : (by(/under construction/i) || null)
-  }, [trans, passed])
-  useEffect(() => { if (!tid && suggested) setTid(String(suggested.id)) }, [suggested]) // eslint-disable-line react-hooks/exhaustive-deps
+    const by = (re) => opts.find(o => re.test(o.label))
+    return passed || approve ? (by(/^customs$/i) || by(/^cleared$/i) || by(/^done$/i) || null)
+                             : (by(/under construction/i) || null)
+  }, [opts, passed, approve])
+  useEffect(() => { if (!val && suggested) setVal(suggested.value) }, [suggested]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (channel) localStorage.setItem('ng-lab-slack-channel', channel) }, [channel])
-  const chosen = trans.find(t => String(t.id) === String(tid))
+  const chosen = opts.find(o => o.value === val)
   const before = st.data?.status || '?'
+  // approving a ticket whose run did not pass: an explicit QA decision, with a reason that goes to Jira and Slack
+  const override = !passed && !!chosen && FORWARD.includes(chosen.label.toLowerCase())
+  const needReason = override && !note.trim()
 
   const message = (after) => [
-    `${passed ? ':white_check_mark:' : ':x:'} *${key}* — ${st.data?.summary || run.name}`,
+    `${passed ? ':white_check_mark:' : override ? ':large_yellow_circle:' : ':x:'} *${key}* — ${st.data?.summary || run.name}`,
     `Tested on k1-ng-dev (Playwright Lab run #${run.id}): *${run.status}* — ${okN}/${steps.length} steps passed.`,
     ...(failedNames.length ? [`Failed: ${failedNames.slice(0, 4).join('; ')}${failedNames.length > 4 ? ` (+${failedNames.length - 4})` : ''}`] : []),
+    ...(override ? [`*Approved by QA despite the failed validation.*`] : []),
     `Jira status: ${after && after !== before ? `${before} → *${after}*` : `*${before}*`}`,
-    ...(note.trim() ? [note.trim()] : []),
+    ...(note.trim() ? [`${override ? 'Reason: ' : ''}${note.trim()}`] : []),
     `${jiraBase}/browse/${key}`,
   ].join('\n')
   const jiraComment = (after) => `QA Hub — Playwright Lab run #${run.id} on k1-ng-dev: ${run.status}, ${okN}/${steps.length} steps passed.`
-    + (failedNames.length ? `\nFailed steps: ${failedNames.join('; ')}` : '') + `\nStatus: ${before} → ${after}.` + (note.trim() ? `\n${note.trim()}` : '')
+    + (failedNames.length ? `\nFailed steps: ${failedNames.join('; ')}` : '')
+    + (override ? '\nApproved by QA despite the failed validation.' : '')
+    + `\nStatus: ${before} → ${after}.` + (note.trim() ? `\n${override ? 'Reason: ' : ''}${note.trim()}` : '')
 
   const slack = useMutation({ mutationFn: (text) => post('/slack/send', { channel_id: channel, text }) })
   const move = useMutation({
     mutationFn: async () => {
-      const after = chosen.to_status || chosen.name
-      const r = await post(`/jira/issue/${key}/transition`, { transition_id: chosen.id, comment: comment ? jiraComment(after) : '' })
-      let slackOk = false
-      if (toSlack && channel) { await post('/slack/send', { channel_id: channel, text: message(r.status) }); slackOk = true }
-      return { status: r.status, slack: slackOk }
+      const r = await applyStatus(key, chosen, comment ? jiraComment(chosen.label) : '')
+      const sl = toSlack && channel ? await trySlack(channel, message(r.status)) : { slack: false, slackErr: null }
+      return { status: r.status, path: r.path, ...sl }
     },
-    onSuccess: (x) => { setDone(x); qc.invalidateQueries({ queryKey: ['ng-jira-status', key] }) },
+    onSuccess: (x) => { setDone(x); onMoved?.(x.status); qc.invalidateQueries({ queryKey: ['ng-jira-status', key] }) },
   })
   const confirmMove = () => {
-    if (!chosen) return
-    const after = chosen.to_status || chosen.name
+    if (!chosen || needReason) return
     const ch = (chans.data?.channels || []).find(c => c.id === channel)
-    if (window.confirm(`Change ${key} in Jira: ${before} → ${after}?${comment ? '\nA comment with the run result is added.' : ''}${toSlack && channel ? `\nThen post the update to #${ch?.name || channel}.` : ''}`)) move.mutate()
+    if (window.confirm(`${override ? `APPROVE ${key} although run #${run.id} ${run.status}.\n\n` : ''}Change ${key} in Jira: ${before} → ${chosen.label}${chosen.multi ? ` (step by step: ${chosen.via})` : ''}?`
+      + `${comment ? '\nA comment with the run result is added.' : ''}${toSlack && channel ? `\nThen post the update to #${ch?.name || channel}.` : ''}`)) move.mutate()
   }
   const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
 
   return (
-    <div className="border border-gray-200 dark:border-slate-700 rounded p-3 text-xs space-y-2">
+    <div className={`border rounded p-3 text-xs space-y-2 ${override ? 'border-amber-400 bg-amber-50/50 dark:bg-amber-900/10' : 'border-gray-200 dark:border-slate-700'}`}>
       <div className="flex items-center gap-2 flex-wrap">
         <span className="font-semibold">Ticket status</span>
         <JiraLink k={key} base={jiraBase} />
@@ -2664,12 +2843,14 @@ function TicketStatusPanel({ run, jiraBase }) {
         <>
           <div className="flex flex-wrap items-center gap-2">
             <span>Move to</span>
-            <select className={sel} value={tid} onChange={e => setTid(e.target.value)}>
+            <select className={sel} value={val} onChange={e => setVal(e.target.value)}>
               <option value="">— choose a status —</option>
-              {trans.map(t => <option key={t.id} value={t.id}>{t.to_status || t.name}{t.name && t.to_status && t.name !== t.to_status ? ` (via “${t.name}”)` : ''}{suggested && String(suggested.id) === String(t.id) ? '  (suggested)' : ''}</option>)}
+              {opts.map(o => <option key={o.value} value={o.value}>{o.label}{o.via ? ` (via ${o.multi ? '' : '“'}${o.via}${o.multi ? '' : '”'})` : ''}{suggested && suggested.value === o.value ? '  (suggested)' : ''}</option>)}
             </select>
             <label className="flex items-center gap-1"><input type="checkbox" checked={comment} onChange={e => setComment(e.target.checked)} />add the result as a Jira comment</label>
           </div>
+          {override && <p className="text-amber-800 dark:text-amber-300 flex items-center gap-1"><AlertTriangle className="h-3.5 w-3.5" />
+            The run did not pass. Moving it to <b>{chosen.label}</b> means QA approves it with known issues — write why below (required; it goes to the Jira comment and Slack).</p>}
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1"><input type="checkbox" checked={toSlack} onChange={e => setToSlack(e.target.checked)} />post the status to Slack</label>
             <select className={sel} value={channel} onChange={e => setChannel(e.target.value)}>
@@ -2678,20 +2859,23 @@ function TicketStatusPanel({ run, jiraBase }) {
             </select>
             {chans.isLoading && <Loader2 className="h-3 w-3 animate-spin" />}
           </div>
-          <input className={`${sel} w-full`} value={note} onChange={e => setNote(e.target.value)} placeholder="Optional note for Slack and the Jira comment" />
-          <pre className="bg-gray-50 dark:bg-slate-900 rounded p-2 whitespace-pre-wrap text-[11px] text-gray-700 dark:text-slate-300">{message(chosen ? (chosen.to_status || chosen.name) : null)}</pre>
+          <input className={`${sel} w-full ${needReason ? '!border-amber-500' : ''}`} value={note} onChange={e => setNote(e.target.value)}
+                 placeholder={override ? 'Reason for approving despite the failure (required)' : 'Optional note for Slack and the Jira comment'} />
+          <pre className="bg-gray-50 dark:bg-slate-900 rounded p-2 whitespace-pre-wrap text-[11px] text-gray-700 dark:text-slate-300">{message(chosen ? chosen.label : null)}</pre>
           <div className="flex flex-wrap gap-2">
-            <button className="btn-primary text-xs flex items-center gap-1" disabled={!chosen || move.isPending || (toSlack && !channel)} onClick={confirmMove}>
+            <button className={`text-xs flex items-center gap-1 px-3 py-1.5 rounded text-white disabled:opacity-50 ${override ? 'bg-amber-600 hover:bg-amber-700' : 'bg-brand-600 hover:bg-brand-700'}`}
+                    disabled={!chosen || needReason || move.isPending || (toSlack && !channel)} onClick={confirmMove}>
               {move.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              Change Jira status{toSlack && channel ? ' + post to Slack' : ''}</button>
+              {override ? 'Approve anyway' : 'Change Jira status'}{toSlack && channel ? ' + post to Slack' : ''}</button>
             <button className="btn-secondary text-xs flex items-center gap-1" disabled={!channel || slack.isPending} onClick={() => slack.mutate(message(null))}
                     title="Post the result with the current Jira status, without changing it">
               {slack.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}Only post to Slack</button>
           </div>
-          {done && <p className="text-green-700 dark:text-green-400">Moved to {done.status} in Jira{done.slack ? ' and posted to Slack' : ''}.</p>}
+          {done && <p className="text-green-700 dark:text-green-400">Moved to {done.status} in Jira{done.path?.length > 1 ? ` (${done.path.join(' → ')})` : ''}{done.slack ? ' and posted to Slack' : ''}.</p>}
+          {done && <SlackWarn err={done.slackErr} />}
           {slack.isSuccess && <p className="text-green-700 dark:text-green-400">Posted to Slack.</p>}
           <ErrorBox error={move.error || slack.error} />
-          <p className="text-gray-400">Suggested: passed → Customs (the K1NG step after Inspection, then Cleared → Done), failed → Under Construction. Nothing changes in Jira or Slack until you click and confirm.</p>
+          <p className="text-gray-400">Suggested: passed → Customs (the K1NG step after Inspection, then Cleared → Done), failed → Under Construction. Cleared / Done are reached step by step. Nothing changes in Jira or Slack until you click and confirm.</p>
         </>
       )}
     </div>
@@ -2716,7 +2900,7 @@ function Lab({ draft, clearDraft, jiraBase }) {
     if (tpl.data && !script && !draft) { setScript(tpl.data.templates[0].script); setRoutes(tpl.data.routes.join(', ')) }
   }, [tpl.data]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (draft) { setName(draft.name); setScript(draft.script); setIssueKey(draft.issue_key || ''); setNotes(draft.notes || null); clearDraft() }
+    if (draft) { setName(draft.name); setScript(draft.script); setIssueKey(draft.issue_key || ''); setNotes(draft.notes || null); if (draft.runId) setRunId(draft.runId); clearDraft() }
   }, [draft, clearDraft])
 
   const run = useMutation({
@@ -2794,6 +2978,7 @@ function Lab({ draft, clearDraft, jiraBase }) {
                 <FailureExplanation key={d.id} run={d} autoRef={explainRef}
                                     onApplyScript={(s) => { setScript(s); setName(d.name); setIssueKey(d.issue_key || '') }} />
               )}
+              {['failed', 'error'].includes(d.status) && <FileBugPanel key={`bug-${d.id}`} run={d} jiraBase={jiraBase} />}
               {res?.steps && (
                 <div className="space-y-2">
                   {res.steps.map((s, i) => (
@@ -2874,7 +3059,779 @@ function GeneratedTestCode({ g, onLab }) {
   )
 }
 
-function Advisor({ snap, target, jiraBase, toLab }) {
+// ---- Generated tests tab: Advisor batches — generated code for every automation test + their Lab runs on k1-ng-dev
+const genTone = (s) => ({ done: 'green', passed: 'green', error: 'red', failed: 'red', generating: 'blue', running: 'blue', queued: 'gray' }[s] || 'gray')
+
+// ---------------------------------------------------------------- Epic QA
+// One epic from ready-for-test to Done: choose → scope (what is ready, which bugs are not) → generate (Claude / Grok)
+// → run on k1-ng-dev → open bugs + Slack on failures → move the epic in Jira. Writes only after a confirm.
+const SRC = {
+  generated: ['Generated', 'purple', 'A Lab test written by the AI for this ticket'],
+  from_code: ['From code', 'blue', 'A test from the NextGen repo, ported to the Lab so it runs on k1-ng-dev'],
+  repo_only: ['From code · repo only', 'gray', 'A unit / contract test from the repo: it runs in CI or locally, not on the environment'],
+}
+const STAGE = { ready: ['Ready (Inspection)', 'blue'], dev: ['Still with dev', 'amber'], qa_passed: ['QA passed', 'green'], closed: ['Closed', 'green'] }
+const sel2 = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
+
+function StepHead({ n, title, done, active, children }) {
+  return (
+    <div className="flex items-center gap-2 mb-3">
+      <span className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold ${done ? 'bg-green-600 text-white' : active ? 'bg-brand-600 text-white' : 'bg-gray-200 dark:bg-slate-700 text-gray-600 dark:text-slate-300'}`}>
+        {done ? <CheckCircle2 className="h-4 w-4" /> : n}</span>
+      <h3 className="font-semibold text-sm flex-1">{title}</h3>
+      {children}
+    </div>
+  )
+}
+
+function EpicQA({ snap, jiraBase, toLab, epicKey: initialEpic }) {
+  const qc = useQueryClient()
+  const [epicKey, setEpicKey] = useState(initialEpic || localStorage.getItem('ng-epicqa-epic') || '')
+  useEffect(() => { if (initialEpic) setEpicKey(initialEpic) }, [initialEpic])
+  useEffect(() => { if (epicKey) localStorage.setItem('ng-epicqa-epic', epicKey) }, [epicKey])
+  const [allEpics, setAllEpics] = useState(false)
+  const [q, setQ] = useState('')
+  const epics = useMemo(() => (snap?.epics || [])
+    .filter(e => allEpics || (e.status || '').toLowerCase() === 'inspection')
+    .filter(e => !q || `${e.key} ${e.summary} ${(e.versions || []).join(' ')}`.toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true })), [snap, allEpics, q])
+
+  const scope = useQuery({ queryKey: ['ng-epicqa-scope', epicKey], enabled: !!epicKey, queryFn: () => get(`/epic-qa/scope/${epicKey}`), staleTime: 60000 })
+  const sc = scope.data
+  const [pick, setPick] = useState({})       // ticket key → bool
+  const [files, setFiles] = useState({})     // repo path → bool
+  useEffect(() => {
+    if (!sc) return
+    setPick(Object.fromEntries([...sc.work, ...sc.bugs].map(r => [r.key, r.stage === 'ready'])))
+    setFiles(Object.fromEntries(sc.code_tests.map(f => [f.path, true])))
+  }, [sc?.epic?.key, scope.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [runNow, setRunNow] = useState(true)
+  const [writes, setWrites] = useState(false)
+
+  const plansQ = useQuery({ queryKey: ['ng-epicqa-plans', epicKey], enabled: !!epicKey, queryFn: () => get('/epic-qa/plans', { epic: epicKey }),
+    refetchInterval: (x) => ((x.state.data?.plans || []).some(p => p.busy) ? 5000 : 30000) })
+  const plans = plansQ.data?.plans || []
+  const [planId, setPlanId] = useState(null)
+  useEffect(() => { setPlanId(null) }, [epicKey])
+  useEffect(() => { if (!planId && plans.length) setPlanId(plans[0].id) }, [plans, planId])
+  const create = useMutation({
+    mutationFn: (provider) => post('/epic-qa/plans', { epic_key: epicKey, provider, run: runNow, allow_writes: writes,
+      keys: Object.keys(pick).filter(k => pick[k]), code_files: Object.keys(files).filter(f => files[f]) }),
+    onSuccess: (p) => { setPlanId(p.id); qc.invalidateQueries({ queryKey: ['ng-epicqa-plans', epicKey] }) },
+  })
+  const nTickets = Object.values(pick).filter(Boolean).length
+  const chosenFiles = (sc?.code_tests || []).filter(f => files[f.path])
+  const nPort = Math.min(chosenFiles.filter(f => f.runnable).length, 12)
+  const notReadyBugs = (sc?.bugs || []).filter(b => b.stage === 'dev')
+  const notReadyWork = (sc?.work || []).filter(b => b.stage === 'dev')
+  const cur = epics.find(e => e.key === epicKey) || (snap?.epics || []).find(e => e.key === epicKey)
+
+  const Row = ({ r }) => (
+    <tr className={`border-t border-gray-100 dark:border-slate-800 ${r.stage === 'dev' ? 'bg-amber-50/60 dark:bg-amber-900/10' : ''}`}>
+      <td className="py-1 pr-1"><input type="checkbox" checked={!!pick[r.key]} onChange={e => setPick(p => ({ ...p, [r.key]: e.target.checked }))} /></td>
+      <td className="pr-2"><JiraLink k={r.key} base={jiraBase} /></td>
+      <td className="pr-2">{r.type}</td>
+      <td className="pr-2 max-w-[30rem]"><span className="line-clamp-2" title={r.summary}>{r.summary}</span></td>
+      <td className="pr-2 whitespace-nowrap"><Pill tone={STAGE[r.stage][1]} title={r.status}>{r.status}</Pill></td>
+      <td className="pr-2 text-gray-500 whitespace-nowrap">{r.relation === 'child' ? 'child' : r.relation}</td>
+      <td className="pr-2 whitespace-nowrap">{r.code_tests.length ? <Pill tone="blue" title={r.code_tests.join('\n')}>{r.code_tests.length} from code</Pill> : <span className="text-gray-400">—</span>}</td>
+    </tr>)
+  // one click: a header checkbox per table, and Select all / Clear all for everything
+  const setRows = (rows, v) => setPick(p => ({ ...p, ...Object.fromEntries(rows.map(r => [r.key, v])) }))
+  const HeadBox = ({ on, some, onChange, title }) => (
+    <input type="checkbox" title={title} checked={on} ref={el => { if (el) el.indeterminate = !on && some }} onChange={e => onChange(e.target.checked)} />)
+  const setAll = (v) => { setRows([...sc.work, ...sc.bugs], v); setFiles(f => Object.fromEntries(Object.keys(f).map(k => [k, v]))) }
+  const Tbl = ({ rows, empty }) => rows.length ? (
+    <table className="w-full text-xs"><thead><tr className="text-left text-gray-500"><th className="w-6">
+      <HeadBox on={rows.every(r => pick[r.key])} some={rows.some(r => pick[r.key])} onChange={v => setRows(rows, v)} title="Select / clear all rows of this table" /></th><th>Key</th><th>Type</th><th>Summary</th><th>Status</th><th>Belongs</th><th>Repo tests</th></tr></thead>
+      <tbody>{rows.map(r => <Row key={r.key} r={r} />)}</tbody></table>) : <p className="text-xs text-gray-500">{empty}</p>
+
+  return (
+    <div className="space-y-4">
+      {/* 1. choose */}
+      <Card>
+        <StepHead n={1} title="Choose an epic" done={!!sc} active={!epicKey}>
+          <label className="text-xs flex items-center gap-1"><input type="checkbox" checked={allEpics} onChange={e => setAllEpics(e.target.checked)} />show every epic (not only Inspection)</label>
+        </StepHead>
+        <div className="flex flex-wrap gap-2 items-center">
+          <input className={`${sel2} w-56`} placeholder="search epic, version…" value={q} onChange={e => setQ(e.target.value)} />
+          <select className={`${sel2} min-w-[28rem]`} value={epicKey} onChange={e => setEpicKey(e.target.value)}>
+            <option value="">— {epics.length} epic{epics.length !== 1 ? 's' : ''} {allEpics ? '' : 'in Inspection'} —</option>
+            {epicKey && !epics.some(e => e.key === epicKey) && <option value={epicKey}>{epicKey}{cur ? ` — ${cur.summary}` : ''}</option>}
+            {epics.map(e => <option key={e.key} value={e.key}>{e.key} — {e.summary} · {e.status}{(e.versions || [])[0] ? ` · ${e.versions[0]}` : ''} · {e.children} children</option>)}
+          </select>
+          {epicKey && <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => scope.refetch()} disabled={scope.isFetching}>
+            <RefreshCw className={`h-3 w-3 ${scope.isFetching ? 'animate-spin' : ''}`} />Reload from Jira</button>}
+        </div>
+        {!epicKey && <p className="text-xs text-gray-500 mt-2">Pick an epic that QA can take now (status Inspection). The hub then reads Jira live: its stories and every bug that belongs to it.</p>}
+      </Card>
+
+      {epicKey && (scope.isLoading ? <Card><p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />Reading {epicKey} from Jira and the repo tests that belong to it… (up to ~30 s the first time)</p></Card>
+        : scope.error ? <ErrorBox error={scope.error} /> : sc && <>
+        {/* 2. scope */}
+        <Card>
+          <StepHead n={2} title={<>What is ready — <JiraLink k={sc.epic.key} base={jiraBase} /> {sc.epic.summary}</>} done={!!plans.length} active={!plans.length}>
+            <Pill tone={catTone(sc.epic.category)}>{sc.epic.status}</Pill>
+          </StepHead>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+            <Stat label="Stories / tasks ready" value={`${sc.counts.work_ready}/${sc.counts.work}`} sub={`${sc.counts.work_dev} with dev · ${sc.counts.work_closed} passed QA / closed`} tone={sc.counts.work_dev ? 'warn' : undefined} />
+            <Stat label="Bugs ready" value={`${sc.counts.bugs_ready}/${sc.counts.bugs}`} sub={`${sc.counts.bugs_dev} with dev · ${sc.counts.bugs_closed} passed QA / closed`} tone={sc.counts.bugs_dev ? 'warn' : undefined} />
+            <Stat label="Repo tests (from code)" value={sc.code_tests.length} sub={`${sc.code_tests.filter(f => f.runnable).length} UI/API e2e · ${sc.code_tests.filter(f => !f.runnable).length} unit/contract`} />
+            <Stat label="Selected to test" value={nTickets} sub={`+ ${chosenFiles.length} repo test files`} />
+          </div>
+          {(notReadyBugs.length > 0 || notReadyWork.length > 0) ? (
+            <div className="border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 rounded p-2 text-xs mb-3">
+              <p className="font-semibold flex items-center gap-1"><AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                Not ready for test: {notReadyBugs.length} bug{notReadyBugs.length !== 1 ? 's' : ''}{notReadyWork.length ? ` and ${notReadyWork.length} stor${notReadyWork.length !== 1 ? 'ies/tasks' : 'y/task'}` : ''} of this epic are still with dev</p>
+              <ul className="mt-1 space-y-0.5">{[...notReadyBugs, ...notReadyWork].map(b => <li key={b.key}><JiraLink k={b.key} base={jiraBase} /> {b.summary} — <b>{b.status}</b>{b.relation !== 'child' && b.relation ? ` (${b.relation})` : ''}</li>)}</ul>
+              <p className="mt-1 text-gray-600 dark:text-slate-400">They are not selected. The epic should not be closed until they are fixed and tested.</p>
+            </div>
+          ) : <p className="text-xs text-green-700 dark:text-green-400 mb-3 flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" />Everything open in this epic is in Inspection — nothing is still with dev.</p>}
+          <div className="flex flex-wrap items-center gap-2 text-xs mb-2">
+            <span className="text-gray-500">Selection:</span>
+            <button className="btn-secondary text-xs px-2 py-0.5" onClick={() => setAll(true)}>Select all ({sc.work.length + sc.bugs.length} tickets + {sc.code_tests.length} repo tests)</button>
+            <button className="btn-secondary text-xs px-2 py-0.5" onClick={() => setAll(false)}>Clear all</button>
+            <button className="btn-secondary text-xs px-2 py-0.5" onClick={() => { setAll(false); setRows([...sc.work, ...sc.bugs].filter(r => r.stage === 'ready'), true) }}>Only ready tickets</button>
+            <button className="btn-secondary text-xs px-2 py-0.5" onClick={() => { setAll(false); setRows(sc.bugs.filter(r => r.stage === 'ready'), true) }}>Only ready bugs</button>
+          </div>
+          <div className="space-y-3">
+            <div><p className="text-xs font-semibold mb-1">Stories &amp; tasks ({sc.work.length})</p><Tbl rows={sc.work} empty="No stories or tasks under this epic." /></div>
+            <div><p className="text-xs font-semibold mb-1">Bugs of this epic ({sc.bugs.length}) <span className="font-normal text-gray-500">— child bugs and bugs linked to the epic or to one of its tickets</span></p><Tbl rows={sc.bugs} empty="No bugs belong to this epic." /></div>
+            <div>
+              <p className="text-xs font-semibold mb-1 flex items-center gap-2">Tests from code ({sc.code_tests.length}) <span className="font-normal text-gray-500">— repo test files of these tickets on {sc.repo_ref}</span>
+                {sc.code_tests.length > 0 && <button className="text-brand-600 hover:underline font-normal" onClick={() => setFiles(f => Object.fromEntries(Object.keys(f).map(k => [k, !Object.values(f).every(Boolean)])))}>toggle all</button>}</p>
+              {!sc.repo_available ? <p className="text-xs text-gray-500">The NextGen repo is not available to the hub — only generated tests.</p>
+                : !sc.code_tests.length ? <p className="text-xs text-gray-500">No repo tests name these tickets.</p> : (
+                <table className="w-full text-xs"><thead><tr className="text-left text-gray-500"><th className="w-6">
+                  <HeadBox on={sc.code_tests.every(f => files[f.path])} some={sc.code_tests.some(f => files[f.path])} title="Select / clear all repo tests"
+                           onChange={v => setFiles(f => Object.fromEntries(Object.keys(f).map(k => [k, v])))} /></th><th>Source</th><th>Level</th><th>File</th><th>Tickets</th><th>Runs</th></tr></thead>
+                  <tbody>{sc.code_tests.map(f => (
+                    <tr key={f.path} className="border-t border-gray-100 dark:border-slate-800">
+                      <td className="py-1"><input type="checkbox" checked={!!files[f.path]} onChange={e => setFiles(x => ({ ...x, [f.path]: e.target.checked }))} /></td>
+                      <td className="pr-2"><Pill tone={SRC[f.runnable ? 'from_code' : 'repo_only'][1]}>From code</Pill></td>
+                      <td className="pr-2"><Pill>{f.level}</Pill></td>
+                      <td className="pr-2 font-mono break-all">{f.path}</td>
+                      <td className="pr-2">{f.keys.join(', ')}</td>
+                      <td className="pr-2 text-gray-500 whitespace-nowrap" title={f.run}>{f.runnable ? 'on k1-ng-dev (ported)' : 'in CI / locally'}</td>
+                    </tr>))}</tbody></table>)}
+            </div>
+          </div>
+        </Card>
+
+        {/* 3. generate */}
+        <Card>
+          <StepHead n={3} title="Generate the tests" done={!!plans.length} active={!plans.length} />
+          <p className="text-xs text-gray-600 dark:text-slate-300 mb-2">
+            <b>{nTickets}</b> generated test{nTickets !== 1 ? 's' : ''} (one per selected ticket) <Pill tone="purple">Generated</Pill> ·{' '}
+            <b>{nPort}</b> repo e2e test{nPort !== 1 ? 's' : ''} ported to run on k1-ng-dev <Pill tone="blue">From code</Pill> ·{' '}
+            <b>{chosenFiles.length - nPort}</b> listed as repo-only <Pill>From code · repo only</Pill>
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <button className="btn-primary flex items-center gap-2 px-4 py-2" disabled={create.isPending || (!nTickets && !chosenFiles.length)} onClick={() => create.mutate('claude')}>
+              {create.isPending && create.variables === 'claude' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}Generate with Claude</button>
+            <button className="btn-primary flex items-center gap-2 px-4 py-2 !bg-slate-800 hover:!bg-slate-700" disabled={create.isPending || (!nTickets && !chosenFiles.length)} onClick={() => create.mutate('grok')}>
+              {create.isPending && create.variables === 'grok' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}Generate with Grok</button>
+            <label className="text-xs flex items-center gap-1"><input type="checkbox" checked={runNow} onChange={e => setRunNow(e.target.checked)} />run them on k1-ng-dev right after generating</label>
+            <label className="text-xs flex items-center gap-1" title="Off: every API write is blocked and recorded (read-only run)"><input type="checkbox" checked={writes} onChange={e => setWrites(e.target.checked)} />allow writes (QA data)</label>
+          </div>
+          <ErrorBox error={create.error} />
+        </Card>
+
+        {/* 4–5. results */}
+        {plans.length > 0 && <EpicQaPlan planId={planId} plans={plans} setPlanId={setPlanId} jiraBase={jiraBase} toLab={toLab} epic={sc.epic}
+                                          notReady={[...notReadyBugs, ...notReadyWork]} onEpicMoved={() => scope.refetch()} />}
+      </>)}
+    </div>
+  )
+}
+
+function EpicQaPlan({ planId, plans, setPlanId, jiraBase, toLab, epic, notReady, onEpicMoved }) {
+  const qc = useQueryClient()
+  const det = useQuery({ queryKey: ['ng-epicqa-plan', planId], enabled: !!planId, queryFn: () => get(`/epic-qa/plans/${planId}`),
+    refetchInterval: (x) => ((x.state.data?.items || []).some(i => ['queued', 'generating'].includes(i.state) || ['queued', 'running'].includes(i.run_state)) ? 3000 : false) })
+  const p = det.data
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['ng-epicqa-plan', planId] }); qc.invalidateQueries({ queryKey: ['ng-epicqa-plans'] }) }
+  const runM = useMutation({ mutationFn: (only) => post(`/epic-qa/plans/${planId}/run`, { only }), onSuccess: refresh })
+  const regen = useMutation({ mutationFn: (i) => post(`/epic-qa/plans/${planId}/items/${i}/regenerate`), onSuccess: refresh })
+  const delM = useMutation({ mutationFn: (id) => api.delete(`/epic-qa/plans/${id}`).then(r => r.data), onSuccess: () => { setPlanId(null); qc.invalidateQueries({ queryKey: ['ng-epicqa-plans'] }) } })
+  const [open, setOpen] = useState({})
+  const [bugFor, setBugFor] = useState(null)    // run id
+  const [moveFor, setMoveFor] = useState(null)  // run id
+  const [moved, setMoved] = useState({})        // item index → new status (this session)
+  if (!p) return <Card><Loader2 className="h-5 w-5 animate-spin" /></Card>
+  const its = p.items
+  const runnable = its.filter(i => i.kind !== 'repo_only')
+  const passed = runnable.filter(i => i.run_state === 'passed').length
+  const failed = runnable.filter(i => ['failed', 'error'].includes(i.run_state))
+  const busy = its.some(i => ['queued', 'generating'].includes(i.state) || ['queued', 'running'].includes(i.run_state))
+  const notRun = runnable.filter(i => !i.run_state || i.state === 'error').length
+  const allPassed = runnable.length > 0 && passed === runnable.length
+  const openInLab = (it) => toLab?.({ name: it.title, script: it.script, issue_key: it.keys[0] || epic.key, runId: it.run_id || undefined,
+    notes: { explanation: `${SRC[it.kind][0]} test from Epic QA #${p.id}. ${it.explanation || ''}`, manual_checks: it.manual_checks || [], provider: p.provider } })
+
+  return (
+    <>
+      <Card>
+        <StepHead n={4} title="Run on k1-ng-dev — results" done={!busy && runnable.length > 0 && notRun === 0} active={busy || notRun > 0}>
+          <select className={sel2} value={planId || ''} onChange={e => setPlanId(+e.target.value)}>
+            {plans.map(x => <option key={x.id} value={x.id}>#{x.id} · {x.provider} · {ago(x.created_at)} · {x.passed} passed / {x.failed} failed{x.busy ? ' · running' : ''}</option>)}
+          </select>
+          <button className="btn-primary text-xs flex items-center gap-1" disabled={busy || runM.isPending || !its.some(i => i.script)} onClick={() => runM.mutate(null)}>
+            {busy || runM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}{busy ? 'Working…' : 'Run all again'}</button>
+          {failed.length > 0 && !busy && <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => runM.mutate(failed.map(i => i.i))}><RefreshCw className="h-3 w-3" />Re-run failed ({failed.length})</button>}
+          <button className="text-gray-400 hover:text-red-500" title="Delete this plan (the Lab runs stay)" onClick={() => window.confirm(`Delete plan #${p.id}?`) && delM.mutate(p.id)}><Trash2 className="h-3.5 w-3.5" /></button>
+        </StepHead>
+        <div className="flex flex-wrap items-center gap-2 text-xs mb-2">
+          <Pill tone="purple">{p.provider}</Pill>
+          <span>{runnable.length} runnable · <b className="text-green-700">{passed} passed</b> · <b className="text-red-600">{failed.length} failed</b> · {notRun} not run{its.length > runnable.length ? ` · ${its.length - runnable.length} repo-only` : ''}</span>
+          <span className="text-gray-500">· {p.allow_writes ? 'writes allowed' : 'read-only'} · one run at a time</span>
+        </div>
+        {runnable.length > 0 && <div className="h-2 rounded bg-gray-200 dark:bg-slate-700 overflow-hidden flex mb-3">
+          <div className="bg-green-500" style={{ width: `${(passed / runnable.length) * 100}%` }} />
+          <div className="bg-red-500" style={{ width: `${(failed.length / runnable.length) * 100}%` }} /></div>}
+        <ErrorBox error={runM.error || regen.error || det.error} />
+        <div className="space-y-1.5">
+          {its.map(it => {
+            const [sl, st, stip] = SRC[it.kind]
+            return (
+              <div key={it.i} className={`border rounded text-xs ${['failed', 'error'].includes(it.run_state) ? 'border-red-300 dark:border-red-800' : it.run_state === 'passed' ? 'border-green-300 dark:border-green-800' : 'border-gray-200 dark:border-slate-700'}`}>
+                <div className="flex flex-wrap items-center gap-2 p-2">
+                  <button onClick={() => setOpen(o => ({ ...o, [it.i]: !o[it.i] }))}><ChevronRight className={`h-3.5 w-3.5 transition-transform ${open[it.i] ? 'rotate-90' : ''}`} /></button>
+                  <span title={stip}><Pill tone={st}>{sl}</Pill></span>
+                  {it.level && <Pill>{it.level}</Pill>}
+                  <b className="flex-1 min-w-[16rem] truncate" title={it.path || it.title}>{it.title}</b>
+                  {it.kind !== 'generated' && <span className="text-gray-500">{it.keys.join(', ')}</span>}
+                  {it.repro?.context?.fix && <span title="Bug reproduction: is the fix merged and in the build on k1-ng-dev?"><Pill tone={FIX_TONE(it.repro.context.fix.state)}>fix: {it.repro.context.fix.state}</Pill></span>}
+                  {it.kind === 'repo_only'
+                    ? <span className="text-gray-500 font-mono" title="Run it in the repo">{it.run_cmd}</span>
+                    : <>
+                      <span className="flex items-center gap-1">{it.state === 'generating' && <Loader2 className="h-3 w-3 animate-spin" />}
+                        <Pill tone={genTone(it.state === 'ready' ? 'done' : it.state)}>{it.state === 'ready' ? 'script ready' : it.state}</Pill></span>
+                      <span className="flex items-center gap-1">{it.run_state === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
+                        {it.run_state ? <Pill tone={genTone(it.run_state)}>{it.run_state}{it.steps ? ` · ${it.steps_ok}/${it.steps}` : ''}</Pill> : <span className="text-gray-400">not run</span>}</span>
+                      {it.run_id && <button className="text-brand-600 hover:underline" onClick={() => openInLab(it)} title="Open the run (log, screenshots) in the Playwright Lab">run #{it.run_id}</button>}
+                      {it.bug && <a className="font-mono text-red-600 underline" href={it.bug.url} target="_blank" rel="noreferrer" title={it.bug.summary}>{it.bug.key}</a>}
+                      {it.run_state === 'passed' && it.run_id && it.keys.length === 1 && (moved[it.i]
+                        ? <Pill tone="green">{it.keys[0]} → {moved[it.i]}</Pill>
+                        : <button className="text-[11px] px-2 py-0.5 rounded flex items-center gap-1 text-white bg-green-600 hover:bg-green-700"
+                                  title={`Passed — change ${it.keys[0]} in Jira (e.g. Inspection → Customs) and post it to Slack`}
+                                  onClick={() => setMoveFor({ runId: it.run_id, i: it.i })}><CheckCircle2 className="h-3 w-3" />Move {it.keys[0]} in Jira</button>)}
+                      {['failed', 'error'].includes(it.run_state) && it.run_id && !it.bug &&
+                        <button className="btn-primary text-[11px] px-2 py-0.5 flex items-center gap-1 !bg-red-600 hover:!bg-red-700" onClick={() => setBugFor(it.run_id)}><Bug className="h-3 w-3" />Open bug</button>}
+                      {['failed', 'error'].includes(it.run_state) && it.run_id && it.keys.length === 1 && !moved[it.i] &&
+                        <button className="text-[11px] px-2 py-0.5 rounded flex items-center gap-1 border border-amber-500 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-900/20"
+                                title={`Your decision: approve ${it.keys[0]} despite the failure (moves it on in Jira with your reason)`}
+                                onClick={() => setMoveFor({ runId: it.run_id, i: it.i, approve: true })}><CheckCircle2 className="h-3 w-3" />Approve anyway</button>}
+                      {['failed', 'error'].includes(it.run_state) && moved[it.i] && <Pill tone="amber">{it.keys[0]} → {moved[it.i]} (approved)</Pill>}
+                      {it.script && !['queued', 'running'].includes(it.run_state) &&
+                        <button className="btn-secondary text-[11px] px-2 py-0.5 flex items-center gap-1" disabled={runM.isPending} onClick={() => runM.mutate([it.i])}><Play className="h-3 w-3" />{it.run_state ? 'Run again' : 'Run'}</button>}
+                      {!['generating', 'queued'].includes(it.state) && !['queued', 'running'].includes(it.run_state) &&
+                        <button className="text-gray-400 hover:text-brand-600" title={`Write this test again with ${p.provider}`} onClick={() => regen.mutate(it.i)}><Wand2 className="h-3.5 w-3.5" /></button>}
+                    </>}
+                </div>
+                {['failed', 'error'].includes(it.run_state) && it.run_id && <FailureEvidence runId={it.run_id} item={it} toLab={toLab || null} />}
+                {it.error && <p className="px-8 pb-2 text-red-600">{it.error}</p>}
+                {it.repro && it.run_state === 'passed' && <p className="px-8 pb-1 text-green-700 dark:text-green-400"><b>Verdict: {reproVerdict(it.repro, 'passed')[1]}</b> — {reproVerdict(it.repro, 'passed')[2]}</p>}
+                {open[it.i] && (
+                  <div className="px-8 pb-2 space-y-1">
+                    {!['failed', 'error'].includes(it.run_state) && <ReproPanel repro={it.repro} />}
+                    {it.path && <p className="font-mono text-gray-500">{it.path} <span className="font-sans">· run in the repo: <code>{it.run_cmd}</code></span></p>}
+                    {it.explanation && <p className="text-gray-600 dark:text-slate-300">{it.explanation}</p>}
+                    {!!it.skipped?.length && <div><p className="font-medium">Not ported (cannot run on a shared environment):</p><ul className="list-disc ml-4">{it.skipped.map((s, k) => <li key={k}>{s.test} — <span className="text-gray-500">{s.reason}</span></li>)}</ul></div>}
+                    {!!it.manual_checks?.length && <div><p className="font-medium">Still check by hand:</p><ul className="list-disc ml-4">{it.manual_checks.map((s, k) => <li key={k}>{s}</li>)}</ul></div>}
+                    {it.script && <pre className="bg-slate-950 text-slate-200 text-[11px] rounded p-2 overflow-auto max-h-72">{it.script}</pre>}
+                  </div>)}
+              </div>)
+          })}
+        </div>
+      </Card>
+
+      <EpicQaSlack p={p} epic={epic} passed={passed} failed={failed} runnable={runnable} notReady={notReady} jiraBase={jiraBase} />
+      <EpicClosePanel epic={epic} allPassed={allPassed && !busy} busy={busy} failed={failed.length} notRun={notRun} notReady={notReady} plan={p} jiraBase={jiraBase} onMoved={onEpicMoved} />
+      {bugFor && <BugModal runId={bugFor} item={its.find(x => x.run_id === bugFor)} jiraBase={jiraBase} toLab={toLab} onClose={() => { setBugFor(null); refresh() }} />}
+      {moveFor && <MoveTicketModal runId={moveFor.runId} jiraBase={jiraBase} approve={!!moveFor.approve}
+                                   onMoved={(st) => setMoved(m => ({ ...m, [moveFor.i]: st }))}
+                                   onClose={() => { setMoveFor(null); onEpicMoved?.() }} />}
+    </>
+  )
+}
+
+// ---- Failure evidence: what the test did (UI? API?), why it failed and the proof, from the run record itself
+const UI_ACT_RE = /\.(click|dblclick|fill|press|type|check|uncheck|selectOption|hover|setInputFiles|dragTo)\(/g
+function scriptMode(script = '') {
+  const s = String(script)
+  const opens = [...new Set([...s.matchAll(/\bopen\(\s*['"`]([^'"`]+)/g)].map(m => m[1]))]
+  const actions = (s.match(UI_ACT_RE) || []).length
+  const uiChecks = (s.match(/expect\.(visible|hidden|text|count)\(|getBy\w+\(|\blocator\(/g) || []).length
+  const apiUses = [...new Set([...s.matchAll(/\bapi\(\s*['"`](\w+)['"`]\s*,\s*['"`]([^'"`$]+)/g)].map(m => `${m[1].toUpperCase()} ${m[2]}`))]
+  const apiAny = /\bapi\(/.test(s)
+  const mocks = /page\.route\(/.test(s)
+  const ui = opens.length || actions || uiChecks
+  return { opens, actions, uiChecks, apiUses, apiAny, mocks, login: /\blogin\(/.test(s),
+    uiLabel: ui ? 'Yes' : /\blogin\(/.test(s) ? 'Only to sign in' : 'No',
+    kind: ui && apiAny ? 'UI + API' : ui ? 'UI' : apiAny ? 'API' : 'Other' }
+}
+function failKind(err = '') {
+  const e = String(err)
+  if (/is not defined|is not a function|Cannot read prop|SyntaxError|TypeError|ReferenceError|Unexpected token/.test(e))
+    return ['Script error', 'amber', 'The test code itself broke. This is NOT proof of a product bug; regenerate or fix the script.']
+  if (/Login failed|No QA account|no Bearer token/i.test(e))
+    return ['Sign-in / environment', 'amber', 'The run could not sign in or get an API token. Check the environment and the QA account.']
+  if (/blockedByQaGuard|blocked/i.test(e))
+    return ['Blocked write', 'amber', 'The run was read-only, so a write it needed was blocked. Re-run with writes allowed.']
+  if (/Timeout|waiting for|exceeded/i.test(e))
+    return ['UI element not found in time', 'red', 'The screen did not show what the test waited for. Check the screenshot: either the feature is broken or the selector is wrong.']
+  if (/net::|ECONN|socket hang up|5\d\d /.test(e))
+    return ['Server / network error', 'red', 'The server failed or could not be reached.']
+  return ['Assertion failed', 'red', 'The product answered differently from what the ticket expects; see the API responses and screenshot below.']
+}
+const sCls = (s) => s >= 500 ? 'text-red-600 font-bold' : s >= 400 && s !== 418 ? 'text-orange-600 font-bold' : s === 418 ? 'text-amber-600' : 'text-green-700'
+
+function failureEvidence(run) {
+  const res = run?.result || {}
+  const steps = res.steps || []
+  const tests = res.tests || []
+  const failedSteps = steps.map((s, idx) => ({ ...s, idx })).filter(s => !s.ok)
+  const calls = res.apiCalls || []
+  const first = failedSteps[0]
+  const err = first?.detail || first?.error || res.error || ''
+  // the calls that prove it: those made in the failing step, else in the failing test, else the last few
+  let proof = first ? calls.filter(c => c.step === first.name && (!first.test || c.test === first.test)) : []
+  if (!proof.length && first?.test) proof = calls.filter(c => c.test === first.test).slice(-6)
+  if (!proof.length) proof = calls.filter(c => c.s >= 400).slice(-6)
+  if (!proof.length) proof = calls.slice(-4)
+  const lines = (run?.log || '').split('\n')
+  const at = lines.findIndex(l => /FAILED/.test(l))
+  const logTail = at >= 0 ? lines.slice(Math.max(0, at - 10), at + 4).join('\n') : lines.slice(-14).join('\n')
+  return { res, steps, tests, failedSteps, calls, first, err, proof, logTail, mode: scriptMode(run?.script), kind: failKind(err),
+           uiSteps: steps.filter(s => s.url && !/sign-in/.test(s.url)).length, pages: res.pages || [] }
+}
+
+// ---- Bug reproduction (debugger method): fix state on k1-ng-dev + the verdict that combines it with the run
+const FIX_TONE = (st = '') => st === 'deployed' ? 'green' : /not deployed|not merged|no fix/.test(st) ? 'red' : st === 'partly deployed' ? 'amber' : 'gray'
+function reproVerdict(repro, runState, ev) {
+  const st = repro?.context?.fix?.state || 'unknown'
+  const sha = (repro?.context?.fix?.deployed_sha || '').slice(0, 9)
+  if (runState === 'passed')
+    return ['green', 'Fixed on k1-ng-dev', `The original reproduction no longer reproduces${st === 'deployed' ? ` on build ${sha}, which contains the fix` : ''}.`]
+  if (!['failed', 'error'].includes(runState)) return null
+  if (ev && ev.kind[0] === 'Script error') return ['amber', 'Test problem — not a verdict on the bug', 'The script itself broke before it could check the bug. Regenerate it.']
+  if (ev && ['Sign-in / environment', 'Blocked write'].includes(ev.kind[0])) return ['amber', 'Could not test', ev.kind[2]]
+  if (st === 'no fix commit') return ['red', 'Still failing — and no fix commit found', 'No commit in the repo mentions this bug, so there is no traceable fix. Ask R&D which change fixed it before re-testing.']
+  if (st.startsWith('not merged')) return ['red', 'Fix not merged — failure expected', `The fix exists only on a branch (${(repro.context.fix.commits.find(c => !c.on_deploy_branch)?.branches || []).join(', ') || 'unmerged'}), not on the deploy branch. It should not be in Inspection yet.`]
+  if (st === 'merged, not deployed') return ['red', 'Fix not deployed — failure expected', `The fix is merged but not in the build on k1-ng-dev (${sha}). Re-test after the next deploy; moving it to Inspection was early.`]
+  if (st === 'partly deployed') return ['amber', 'Only part of the fix is deployed', `Some fix commits are not in build ${sha}. Re-test after the next deploy.`]
+  if (st === 'deployed') return ['red', 'BUG STILL REPRODUCES with the fix deployed', `Build ${sha} contains every fix commit and the reported scenario still fails. This is evidence to reopen the bug.`]
+  if (repro?.context?.fix?.stale_clone) return ['red', 'Still failing — fix merged, deployment cannot be checked',
+    `k1-ng-dev runs build ${sha}, which the hub's copy of the repo does not have (its newest commit: ${repro.context.fix.clone_head}). The GitLab token in Settings cannot fetch (it needs read_repository / Code: Download). Replace it, refresh the hub and regenerate.`]
+  return ['red', 'Still failing', 'The deployment state of the fix is unknown (refresh the hub to read the build on k1-ng-dev).']
+}
+
+function ReproPanel({ repro }) {
+  if (!repro) return null
+  const t = repro.context?.ticket || {}
+  const fx = repro.context?.fix || {}
+  return (
+    <section className="border border-indigo-200 dark:border-indigo-900 rounded p-2 space-y-1.5 bg-indigo-50/40 dark:bg-indigo-900/10">
+      <p className="font-semibold flex flex-wrap items-center gap-2">Reproduction (debugger method)
+        <Pill tone={FIX_TONE(fx.state)}>fix: {fx.state}</Pill>
+        <Pill tone={repro.confidence >= 0.75 ? 'green' : repro.confidence >= 0.6 ? 'amber' : 'red'}>confidence {Math.round((repro.confidence || 0) * 100)}%</Pill>
+        {repro.fix_layer && <Pill>fix in {repro.fix_layer}</Pill>}</p>
+      <div className="grid md:grid-cols-2 gap-2">
+        <div><p className="text-gray-500">Reported behaviour (bug)</p><p>{repro.bug_behaviour}</p></div>
+        <div><p className="text-gray-500">Expected after the fix</p><p>{repro.expected_after_fix}</p></div>
+      </div>
+      {!!repro.repro_steps?.length && <div><p className="text-gray-500">Reproduction steps the test replays</p>
+        <ol className="list-decimal ml-5 space-y-0.5">{repro.repro_steps.map((r, k) => <li key={k}>{r.step} <span className="text-gray-400">— source: {r.source}</span></li>)}</ol></div>}
+      {repro.root_cause && <p><span className="text-gray-500">Root cause (from the fix diff): </span>{repro.root_cause}</p>}
+      {!!repro.hypotheses?.length && <div><p className="text-amber-700 dark:text-amber-300">Unclear — hypotheses</p><ul className="list-disc ml-5">{repro.hypotheses.map((h, k) => <li key={k}>{h}</li>)}</ul></div>}
+      {fx.stale_clone && <p className="text-red-700 dark:text-red-300 font-medium">⚠ The hub's repo copy is stale (newest commit {fx.clone_head}) and does not contain the build running on k1-ng-dev. Fix the GitLab token in Settings (read_repository / Code: Download), then refresh.</p>}
+      <div><p className="text-gray-500">Fix commits ({(fx.commits || []).length}) · build on k1-ng-dev <code>{(fx.deployed_sha || '?').slice(0, 9)}</code> · branch {fx.ref}</p>
+        {(fx.commits || []).length ? <ul className="space-y-0.5">{fx.commits.map(c => <li key={c.sha} className="font-mono text-[11px]">
+          {c.url ? <a className="text-brand-600 underline" href={c.url} target="_blank" rel="noreferrer">{c.short}</a> : c.short} {c.date}
+          <span className="font-sans"> {c.subject} </span>
+          <Pill tone={c.on_deploy_branch ? 'green' : 'red'}>{c.on_deploy_branch ? 'merged' : `branch only${c.branches?.length ? `: ${c.branches[0]}` : ''}`}</Pill>{' '}
+          <Pill tone={c.deployed ? 'green' : c.deployed === false ? 'red' : 'gray'}>{c.deployed ? 'deployed' : c.deployed === false ? 'not deployed' : 'deploy ?'}</Pill>
+          {!!c.files?.length && <span className="font-sans text-gray-400" title={c.files.join('\n')}> · {c.files.length} file{c.files.length > 1 ? 's' : ''}</span>}</li>)}</ul>
+          : <p className="text-red-600">No commit mentions this bug (or its old KNG key).</p>}</div>
+      {!!fx.dev_tests?.length && <p><span className="text-gray-500">Developer tests added with the fix: </span><span className="font-mono text-[11px]">{fx.dev_tests.join(', ')}</span></p>}
+      <p className="text-gray-500">Ticket evidence read: description, {t.comments?.length || 0} comment{t.comments?.length === 1 ? '' : 's'}, {t.attachments?.length || 0} attachment{t.attachments?.length === 1 ? '' : 's'}
+        {(t.history || []).length > 0 && <> · status history: {t.history.slice(-4).map(h => `${h.to} (${h.date.slice(0, 10)})`).join(' → ')}</>}</p>
+      {!!t.attachments?.length && <p className="flex flex-wrap gap-2">{t.attachments.map(a => <a key={a.url} className="text-brand-600 underline" href={`${t.url?.split('/browse/')[0]}/browse/${t.key}`} target="_blank" rel="noreferrer" title={`${a.mime} · ${a.date}`}>{a.name}</a>)}</p>}
+    </section>)
+}
+
+function ApiCallRow({ c, hot }) {
+  const [o, setO] = useState(false)
+  return (
+    <div className={`border-b last:border-0 border-gray-100 dark:border-slate-800 ${hot ? 'bg-red-50/60 dark:bg-red-900/10' : ''}`}>
+      <button className="w-full text-left flex items-center gap-2 px-2 py-1 font-mono text-[11px]" onClick={() => setO(!o)}>
+        <ChevronRight className={`h-3 w-3 shrink-0 transition-transform ${o ? 'rotate-90' : ''}`} />
+        <span className="w-12 shrink-0">{c.m}</span><span className="flex-1 truncate" title={c.p}>{c.p}</span>
+        <span className={sCls(c.s)}>{c.blocked ? 'blocked' : c.s}</span><span className="text-gray-400 w-14 text-right">{c.ms}ms</span>
+      </button>
+      {o && <div className="px-6 pb-2 space-y-1 text-[11px]">
+        {c.step && <p className="text-gray-500">in step “{c.step}”</p>}
+        {c.req && <div><span className="text-gray-500">request body</span><pre className="bg-slate-950 text-slate-200 rounded p-1.5 overflow-auto max-h-32 whitespace-pre-wrap break-all">{c.req}</pre></div>}
+        <div><span className="text-gray-500">response</span><pre className="bg-slate-950 text-slate-200 rounded p-1.5 overflow-auto max-h-48 whitespace-pre-wrap break-all">{c.res || '(empty)'}</pre></div>
+      </div>}
+    </div>)
+}
+
+function FailureEvidence({ runId, item, defaultOpen = false, toLab }) {
+  const q = useQuery({ queryKey: ['ng-lab-run', runId], queryFn: () => get(`/lab/runs/${runId}`), enabled: !!runId, staleTime: 30000 })
+  const [open, setOpen] = useState(defaultOpen)
+  const d = q.data
+  if (!d) return <div className="px-8 pb-2 text-gray-500 flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />loading the failure evidence…</div>
+  const ev = failureEvidence(d)
+  const m = ev.mode
+  const [kLabel, kTone, kHelp] = ev.kind
+  const shot = ev.first?.shot
+  const newRun = 'apiCalls' in ev.res
+  return (
+    <div className="mx-3 mb-2 border border-red-200 dark:border-red-900 rounded bg-white dark:bg-slate-900 text-xs">
+      {/* summary: always visible */}
+      <div className="p-2 space-y-1.5">
+        {item?.repro && (() => { const v = reproVerdict(item.repro, item.run_state, ev); return v && (
+          <div className={`rounded px-2 py-1 ${v[0] === 'red' ? 'bg-red-100 dark:bg-red-900/30' : v[0] === 'green' ? 'bg-green-100 dark:bg-green-900/30' : 'bg-amber-100 dark:bg-amber-900/30'}`}>
+            <b>Verdict: {v[1]}</b> — {v[2]}</div>) })()}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold">Why it failed:</span><Pill tone={kTone}>{kLabel}</Pill>
+          <span className="text-gray-400">|</span>
+          <span title="Every Lab run drives a real Chromium browser through Playwright">Playwright <b className="text-green-700">yes</b></span>
+          <span>· browser UI <b>{m.uiLabel}</b>{m.opens.length ? ` (${m.opens.length} page${m.opens.length > 1 ? 's' : ''}, ${m.actions} click/type)` : ''}</span>
+          <span>· API <b>{m.apiAny ? `yes${newRun ? ` (${ev.calls.length} call${ev.calls.length === 1 ? '' : 's'}, ${ev.calls.filter(c => c.s >= 400 && !c.blocked).length} ≥400)` : ''}` : 'no'}</b></span>
+          {m.mocks && <span>· <b>mocked responses</b></span>}
+          <span>· {ev.steps.filter(s => s.ok).length}/{ev.steps.length} steps ok{ev.tests.length ? `, ${ev.tests.filter(t => t.ok).length}/${ev.tests.length} checks ok` : ''}</span>
+        </div>
+        {ev.first
+          ? <p className="text-red-700 dark:text-red-300">✗ Failed at <b>“{ev.first.name}”</b>{ev.first.test ? ` (check ${ev.first.test})` : ''}: {ev.first.error}</p>
+          : <p className="text-red-700 dark:text-red-300">✗ {ev.res.error || 'The run failed outside a step'}</p>}
+        <p className="text-gray-500">{kHelp}</p>
+        <button className="text-brand-600 hover:underline flex items-center gap-1" onClick={() => setOpen(!open)}>
+          <ChevronRight className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`} />{open ? 'Hide' : 'Show'} what it did & the proof</button>
+      </div>
+      {open && <div className="border-t border-red-100 dark:border-red-900/50 p-2 space-y-3">
+        <ReproPanel repro={item?.repro} />
+        {/* 1. what the test tried */}
+        <section>
+          <p className="font-semibold mb-0.5">1 · What the test tried</p>
+          {item?.explanation && <p className="text-gray-600 dark:text-slate-300 mb-1">{item.explanation}</p>}
+          <ul className="space-y-0.5 ml-1">
+            {m.login && <li>• Signed in through the real sign-in page (Playwright, Chromium)</li>}
+            {m.opens.length > 0 && <li>• Opened in the browser: {m.opens.map(o => <code key={o} className="mr-1">{o}</code>)}</li>}
+            {m.actions > 0 && <li>• {m.actions} UI action{m.actions > 1 ? 's' : ''} in the script (click / fill / press)</li>}
+            {m.uiChecks > 0 && <li>• {m.uiChecks} on-screen check{m.uiChecks > 1 ? 's' : ''} (element visible / text shown)</li>}
+            {m.apiUses.length > 0 && <li>• Called the API directly: {m.apiUses.slice(0, 10).map(o => <code key={o} className="mr-1">{o}</code>)}{m.apiUses.length > 10 ? '…' : ''}</li>}
+            {!m.opens.length && !m.actions && m.apiAny && <li className="text-amber-700 dark:text-amber-300">• No UI was exercised beyond sign-in: this is an API-level test, so the screenshots only show the page it was left on.</li>}
+          </ul>
+        </section>
+        {/* 2. the checks */}
+        {ev.tests.length > 0 && <section>
+          <p className="font-semibold mb-0.5">2 · Checks</p>
+          <ul className="space-y-0.5">{ev.tests.map(t => <li key={t.id} className={t.ok ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-300'}>
+            {t.ok ? '✓' : '✗'} <b>{t.id}</b> {t.title} <span className="text-gray-400">{Math.round((t.ms || 0) / 100) / 10}s</span>{t.error ? <span> — {t.error}</span> : ''}</li>)}</ul>
+        </section>}
+        {/* 3. proof */}
+        <section>
+          <p className="font-semibold mb-1">{ev.tests.length ? 3 : 2} · Proof</p>
+          <div className="flex flex-wrap gap-3">
+            {shot && <a href={`${BASE_URL}/nextgen/lab/runs/${d.id}/shot/${shot}`} target="_blank" rel="noreferrer" className="shrink-0">
+              <img src={`${BASE_URL}/nextgen/lab/runs/${d.id}/shot/${shot}`} alt="screen at failure" className="w-72 rounded border border-red-300" />
+              <span className="text-[10px] text-gray-500">screen at the moment it failed{ev.first?.url ? ` · ${ev.first.url.replace(/^https?:\/\/[^/]+/, '')}` : ''}</span></a>}
+            <div className="flex-1 min-w-[18rem] space-y-2">
+              {ev.first?.detail && ev.first.detail !== ev.first.error &&
+                <div><span className="text-gray-500">full error</span><pre className="bg-slate-950 text-red-200 rounded p-1.5 overflow-auto max-h-40 whitespace-pre-wrap text-[11px]">{ev.first.detail}</pre></div>}
+              {newRun
+                ? ev.proof.length > 0 && <div><span className="text-gray-500">API calls {ev.first && ev.proof.some(c => c.step === ev.first.name) ? `in the failing step` : 'around the failure'} (click for request / response)</span>
+                    <div className="border rounded border-gray-200 dark:border-slate-700 mt-0.5">{ev.proof.map((c, k) => <ApiCallRow key={k} c={c} hot={c.s >= 400 && !c.blocked} />)}</div></div>
+                : <p className="text-gray-500 italic">This run is older than API-call recording; run it again to capture request/response proof.</p>}
+              {!!(ev.res.failedRequests || []).length && <div><span className="text-gray-500">failed API calls seen in the browser</span>
+                <ul className="font-mono text-[11px] text-orange-700">{[...new Set(ev.res.failedRequests)].slice(0, 8).map(r => <li key={r}>{r}</li>)}</ul></div>}
+              {!!(ev.res.blockedWrites || []).length && <div><span className="text-gray-500">writes blocked by read-only mode</span>
+                <ul className="font-mono text-[11px] text-amber-700">{ev.res.blockedWrites.slice(0, 6).map((r, k) => <li key={k}>{r}</li>)}</ul></div>}
+              {!!(ev.res.console || []).length && <div><span className="text-gray-500">browser console errors</span>
+                <ul className="font-mono text-[11px] text-red-700">{[...new Set(ev.res.console)].slice(0, 5).map(r => <li key={r} className="truncate" title={r}>{r}</li>)}</ul></div>}
+            </div>
+          </div>
+          {ev.calls.length > ev.proof.length && <details className="mt-2"><summary className="cursor-pointer text-gray-500">all {ev.calls.length} API calls of the run</summary>
+            <div className="border rounded border-gray-200 dark:border-slate-700 mt-1 max-h-80 overflow-auto">{ev.calls.map((c, k) => <ApiCallRow key={k} c={c} hot={c.s >= 400 && !c.blocked} />)}</div></details>}
+          {ev.pages.length > 0 && <details className="mt-1"><summary className="cursor-pointer text-gray-500">pages the browser visited ({ev.pages.length})</summary>
+            <ol className="list-decimal ml-5 font-mono text-[11px]">{ev.pages.map((p, k) => <li key={k}>{p.url}{p.step ? <span className="font-sans text-gray-400"> — {p.step}</span> : ''}</li>)}</ol></details>}
+          {ev.first?.outline && <details className="mt-1"><summary className="cursor-pointer text-gray-500">what was on the screen at failure (accessibility outline)</summary>
+            <pre className="bg-gray-100 dark:bg-slate-800 rounded p-1.5 overflow-auto max-h-60 text-[11px] whitespace-pre-wrap">{ev.first.outline}</pre></details>}
+          {ev.logTail && <details className="mt-1"><summary className="cursor-pointer text-gray-500">run log around the failure</summary>
+            <pre className="bg-slate-950 text-slate-200 rounded p-1.5 overflow-auto max-h-60 text-[11px]">{ev.logTail}</pre></details>}
+          {ev.steps.length > 1 && <details className="mt-1"><summary className="cursor-pointer text-gray-500">step timeline ({ev.steps.length})</summary>
+            <ol className="ml-1 space-y-0.5">{ev.steps.map((s, k) => <li key={k} className={s.ok ? '' : 'text-red-700 dark:text-red-300 font-medium'}>
+              {s.ok ? '✓' : '✗'} {s.name} <span className="text-gray-400">{s.ms}ms</span>
+              {s.shot && <a className="text-brand-600 ml-1" href={`${BASE_URL}/nextgen/lab/runs/${d.id}/shot/${s.shot}`} target="_blank" rel="noreferrer">screenshot</a>}</li>)}</ol></details>}
+        </section>
+        {toLab !== undefined && <FailureExplanation run={d} onApplyScript={(s) => toLab?.({ name: d.name, script: s, issue_key: d.issue_key || '' })} />}
+      </div>}
+    </div>)
+}
+
+function MoveTicketModal({ runId, jiraBase, onMoved, onClose, approve }) {
+  const q = useQuery({ queryKey: ['ng-lab-run', runId], queryFn: () => get(`/lab/runs/${runId}`) })
+  const d = q.data
+  return (
+    <div className="fixed inset-0 z-40 bg-black/30 flex justify-end" onClick={onClose}>
+      <div className="w-full max-w-2xl h-full overflow-auto bg-gray-50 dark:bg-slate-900 p-4 space-y-3 shadow-xl" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center gap-2"><CheckCircle2 className="h-5 w-5 text-green-600" />
+          <h2 className="font-semibold flex-1">{approve ? `Approve ${d?.issue_key || 'the ticket'} despite the failure` : `Passed — move ${d?.issue_key || 'the ticket'} in Jira`}</h2>
+          <button onClick={onClose}><X className="h-5 w-5" /></button></div>
+        {!d ? <Loader2 className="h-5 w-5 animate-spin" /> : <>
+          <p className="text-xs text-gray-600 dark:text-slate-300">Run #{d.id} · {d.name} — <b>{d.status}</b>, {(d.result?.steps || []).filter(s => s.ok).length}/{(d.result?.steps || []).length} steps passed.</p>
+          {approve && (d.result?.steps || []).filter(s => !s.ok).map((s, k) => <p key={k} className="text-xs text-red-700 dark:text-red-300">✗ <b>{s.name}</b> — {s.error}</p>)}
+          <TicketStatusPanel run={d} jiraBase={jiraBase} onMoved={onMoved} approve={approve} />
+        </>}
+      </div>
+    </div>
+  )
+}
+
+function BugModal({ runId, item, jiraBase, toLab, onClose }) {
+  const q = useQuery({ queryKey: ['ng-lab-run', runId], queryFn: () => get(`/lab/runs/${runId}`) })
+  const d = q.data
+  return (
+    <div className="fixed inset-0 z-40 bg-black/30 flex justify-end" onClick={onClose}>
+      <div className="w-full max-w-3xl h-full overflow-auto bg-gray-50 dark:bg-slate-900 p-4 space-y-3 shadow-xl" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center gap-2"><Bug className="h-5 w-5 text-red-500" /><h2 className="font-semibold flex-1">Open a bug — run #{runId}{d ? ` · ${d.name}` : ''}</h2>
+          <button onClick={onClose}><X className="h-5 w-5" /></button></div>
+        {!d ? <Loader2 className="h-5 w-5 animate-spin" /> : <>
+          <div className="-mx-3"><FailureEvidence runId={runId} item={item} defaultOpen /></div>
+          <FailureExplanation run={d} onApplyScript={(s) => toLab?.({ name: d.name, script: s, issue_key: d.issue_key || '' })} />
+          <FileBugPanel run={d} jiraBase={jiraBase} repro={item?.repro} />
+        </>}
+      </div>
+    </div>
+  )
+}
+
+function EpicQaSlack({ p, epic, passed, failed, runnable, notReady, jiraBase }) {
+  const chans = useQuery({ queryKey: ['ng-slack-channels'], queryFn: () => get('/slack/channels'), staleTime: 600000 })
+  const [channel, setChannel] = useState(() => localStorage.getItem('ng-epicqa-slack') || localStorage.getItem('ng-lab-slack-channel') || '')
+  useEffect(() => { if (channel) localStorage.setItem('ng-epicqa-slack', channel) }, [channel])
+  const send = useMutation({ mutationFn: (text) => post('/slack/send', { channel_id: channel, text }) })
+  const bugs = p.items.filter(i => i.bug).map(i => i.bug)
+  const text = [
+    `${failed.length ? ':x:' : passed === runnable.length && runnable.length ? ':white_check_mark:' : ':hourglass:'} *Epic QA — ${epic.key}* ${epic.summary}`,
+    `Tested on k1-ng-dev (${p.provider}, plan #${p.id}): *${passed}/${runnable.length} passed*${failed.length ? `, ${failed.length} failed` : ''}.`,
+    `Generated: ${p.items.filter(i => i.kind === 'generated').length} · From code: ${p.items.filter(i => i.kind === 'from_code').length}`,
+    ...failed.slice(0, 6).map(i => `• ✗ ${i.title}${i.bug ? ` → ${i.bug.key}` : ''}`),
+    ...(bugs.length ? [`New bugs: ${bugs.map(b => b.key).join(', ')}`] : []),
+    ...(notReady.length ? [`Not ready yet (still with dev): ${notReady.map(b => b.key).join(', ')}`] : []),
+    `${jiraBase}/browse/${epic.key}`,
+  ].join('\n')
+  return (
+    <Card>
+      <StepHead n={5} title="Bugs & Slack" done={send.isSuccess} active={!!failed.length}>
+        {bugs.length > 0 && <Pill tone="red">{bugs.length} bug{bugs.length > 1 ? 's' : ''} filed</Pill>}
+      </StepHead>
+      <p className="text-xs text-gray-600 dark:text-slate-300 mb-2">
+        {failed.length ? <>Each failed test has an <b>Open bug</b> button: it shows the failure and screenshot, can ask the AI why it failed, files a K1NG bug linked to the ticket and announces it in Slack.</>
+          : 'No failures to file.'}</p>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span>Post the epic result to</span>
+        <select className={sel2} value={channel} onChange={e => setChannel(e.target.value)}>
+          <option value="">— Slack channel —</option>
+          {(chans.data?.channels || []).map(c => <option key={c.id} value={c.id}>#{c.name}</option>)}
+        </select>
+        <button className="btn-secondary text-xs flex items-center gap-1" disabled={!channel || send.isPending}
+                onClick={() => window.confirm(`Post the Epic QA result of ${epic.key} to Slack?`) && send.mutate(text)}>
+          {send.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}Post to Slack</button>
+        {send.isSuccess && <Pill tone="green">posted</Pill>}
+      </div>
+      <pre className="bg-gray-50 dark:bg-slate-900 rounded p-2 mt-2 whitespace-pre-wrap text-[11px] text-gray-700 dark:text-slate-300">{text}</pre>
+      <ErrorBox error={send.error} />
+    </Card>
+  )
+}
+
+function EpicClosePanel({ epic, allPassed, busy, failed, notRun, notReady, plan, jiraBase, onMoved }) {
+  const qc = useQueryClient()
+  const st = useQuery({ queryKey: ['ng-jira-status', epic.key], queryFn: () => get(`/jira/issue/${epic.key}/status`) })
+  const chans = useQuery({ queryKey: ['ng-slack-channels'], queryFn: () => get('/slack/channels'), staleTime: 600000 })
+  const opts = useMemo(() => statusOptions(st.data?.transitions || []), [st.data])
+  const suggested = opts.find(o => /^done$/i.test(o.label)) || null
+  const [val, setVal] = useState('')
+  useEffect(() => { if (!val && suggested) setVal(suggested.value) }, [suggested?.value]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [comment, setComment] = useState(true)
+  const [toSlack, setToSlack] = useState(true)
+  const [channel, setChannel] = useState(() => localStorage.getItem('ng-epicqa-slack') || '')
+  const [reason, setReason] = useState('')
+  const chosen = opts.find(o => o.value === val)
+  const ready = allPassed && !notReady.length
+  const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`
+  const blockers = [
+    ...(busy ? ['tests are still running'] : []),
+    ...(failed ? [`${plural(failed, 'test')} failed`] : []),
+    ...(notRun ? [`${plural(notRun, 'test')} not run`] : []),
+    ...(notReady.length ? [`${plural(notReady.length, 'item')} still with dev (${notReady.map(b => b.key).join(', ')})`] : []),
+  ]
+  // closing the epic although something is not green: QA's decision, with a reason (Jira comment + Slack)
+  const override = !ready && !!chosen && FORWARD.includes(chosen.label.toLowerCase())
+  const needReason = override && !reason.trim()
+  const before = st.data?.status || epic.status
+  const passedN = plan.items.filter(i => i.run_state === 'passed').length
+  const runN = plan.items.filter(i => i.kind !== 'repo_only').length
+  const move = useMutation({
+    mutationFn: async () => {
+      const cm = `QA Hub — Epic QA plan #${plan.id} (${plan.provider}) on k1-ng-dev: ${passedN}/${runN} tests passed.`
+        + (blockers.length ? `\nOpen points: ${blockers.join('; ')}.` : '')
+        + (override ? `\nApproved by QA despite the open points. Reason: ${reason.trim()}` : reason.trim() ? `\n${reason.trim()}` : '')
+        + `\nStatus: ${before} → ${chosen.label}.`
+      const r = await applyStatus(epic.key, chosen, comment ? cm : '')
+      if (!(toSlack && channel)) return r
+      return { ...r, ...(await trySlack(channel, [
+        `${ready ? ':white_check_mark:' : ':large_yellow_circle:'} *Epic ${epic.key}* ${epic.summary}`,
+        `Jira status: ${before} → *${r.status}* after Epic QA plan #${plan.id} (${passedN}/${runN} tests passed)`,
+        ...(blockers.length ? [`Open points: ${blockers.join('; ')}`] : ['All tests passed.']),
+        ...(override ? [`*Approved by QA despite the open points.* Reason: ${reason.trim()}`] : reason.trim() ? [reason.trim()] : []),
+        `${jiraBase}/browse/${epic.key}`].join('\n'))) }
+    },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['ng-jira-status', epic.key] }); onMoved?.() },
+  })
+  const confirm = () => chosen && !needReason && window.confirm(`${override ? `APPROVE the epic ${epic.key} with open points:\n${blockers.join('\n')}\n\n` : ''}`
+    + `Change the EPIC ${epic.key} in Jira: ${before} → ${chosen.label}${chosen.multi ? ` (step by step: ${chosen.via})` : ''}?`
+    + (comment ? '\nA comment with the result is added.' : '') + (toSlack && channel ? '\nThen posted to Slack.' : '')) && move.mutate()
+  return (
+    <div className={`card p-4 border-2 ${ready ? 'border-green-400 dark:border-green-700' : 'border-gray-200 dark:border-slate-700'}`}>
+      <StepHead n={6} title={<>Move the epic in Jira — <JiraLink k={epic.key} base={jiraBase} /></>} done={move.isSuccess} active={ready}>
+        {st.data && <Pill tone={catTone(st.data.status_cat)}>{st.data.status}</Pill>}
+      </StepHead>
+      {ready ? <p className="text-sm text-green-700 dark:text-green-400 flex items-center gap-1 mb-2"><CheckCircle2 className="h-4 w-4" />Everything passed, including the epic’s bugs — the epic can be closed.</p>
+        : <p className="text-xs text-amber-700 dark:text-amber-400 flex items-center gap-1 mb-2"><AlertTriangle className="h-3.5 w-3.5" />Open points: {blockers.join(' · ') || 'run the tests first'}. You can still close it as QA's decision — with a reason.</p>}
+      <ErrorBox error={st.error || move.error} />
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span>Move to</span>
+        <select className={sel2} value={val} onChange={e => setVal(e.target.value)}>
+          <option value="">— choose a status —</option>
+          {opts.map(o => <option key={o.value} value={o.value}>{o.label}{o.multi ? ` (via ${o.via})` : ''}{suggested && suggested.value === o.value ? '  (suggested)' : ''}</option>)}
+        </select>
+        <label className="flex items-center gap-1"><input type="checkbox" checked={comment} onChange={e => setComment(e.target.checked)} />add the result as a Jira comment</label>
+        <label className="flex items-center gap-1"><input type="checkbox" checked={toSlack} onChange={e => setToSlack(e.target.checked)} />post to</label>
+        <select className={sel2} value={channel} onChange={e => setChannel(e.target.value)}>
+          <option value="">— Slack channel —</option>
+          {(chans.data?.channels || []).map(c => <option key={c.id} value={c.id}>#{c.name}</option>)}
+        </select>
+      </div>
+      <input className={`${sel2} w-full mt-2 ${needReason ? '!border-amber-500' : ''}`} value={reason} onChange={e => setReason(e.target.value)}
+             placeholder={override ? 'Reason for closing despite the open points (required — e.g. "failures are known script issues, approved by QA")' : 'Optional note for the Jira comment and Slack'} />
+      <div className="flex flex-wrap items-center gap-2 mt-2">
+        <button className={`text-xs flex items-center gap-1 px-3 py-1.5 rounded text-white ${override ? 'bg-amber-600 hover:bg-amber-700' : 'bg-green-600 hover:bg-green-700'} disabled:opacity-50`}
+                disabled={!chosen || needReason || move.isPending || (toSlack && !channel)} onClick={confirm}>
+          {move.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}{override ? 'Approve & move the epic' : 'Change epic status'}</button>
+        {move.isSuccess && <Pill tone="green">moved to {move.data?.status}{move.data?.path?.length > 1 ? ` (${move.data.path.join(' → ')})` : ''}{move.data?.slack ? ' · posted to Slack' : ''}</Pill>}
+        {needReason && <span className="text-amber-700">write the reason to enable the button</span>}
+      </div>
+      {move.isSuccess && <div className="text-xs mt-1"><SlackWarn err={move.data?.slackErr} /></div>}
+      {!opts.length && st.data && <p className="text-xs text-gray-500 mt-1">Jira offers no transitions for you on this epic.</p>}
+    </div>
+  )
+}
+
+function GeneratedTests({ jiraBase, toLab, batchId }) {
+  const qc = useQueryClient()
+  const list = useQuery({ queryKey: ['ng-gen-batches'], queryFn: () => get('/ai/advisor-batches'),
+    refetchInterval: (q) => ((q.state.data?.batches || []).some(b => b.pending) ? 4000 : 20000) })
+  const batches = list.data?.batches || []
+  const [sel, setSel] = useState(batchId || null)
+  useEffect(() => { if (batchId) setSel(batchId) }, [batchId])
+  useEffect(() => { if (!sel && batches.length) setSel(batches[0].id) }, [batches, sel])
+  const det = useQuery({ queryKey: ['ng-gen-batch', sel], enabled: !!sel, queryFn: () => get(`/ai/advisor-batches/${sel}`),
+    refetchInterval: (q) => ((q.state.data?.items || []).some(i => ['queued', 'generating'].includes(i.state) || ['queued', 'running'].includes(i.run_state)) ? 3000 : false) })
+  const b = det.data
+  const [writes, setWrites] = useState(true)
+  useEffect(() => { if (b) setWrites(b.allow_writes !== false) }, [b?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [open, setOpen] = useState({})
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['ng-gen-batch', sel] }); qc.invalidateQueries({ queryKey: ['ng-gen-batches'] }) }
+  const runM = useMutation({ mutationFn: (only) => post(`/ai/advisor-batches/${sel}/run`, { allow_writes: writes, only }), onSuccess: refresh })
+  const delM = useMutation({ mutationFn: (id) => api.delete(`/ai/advisor-batches/${id}`).then(r => r.data),
+    onSuccess: () => { setSel(null); qc.invalidateQueries({ queryKey: ['ng-gen-batches'] }) } })
+  const busy = (b?.items || []).some(i => ['queued', 'running'].includes(i.run_state))
+  const openInLab = (g, runId) => toLab?.({ name: `${g.issue_key ? g.issue_key + ' — ' : ''}${g.title}`, script: g.lab_script, issue_key: g.issue_key || '', runId,
+    notes: { explanation: `Lab version of the Advisor test "${g.title}" (${g.level}). The repo file is ${g.path}.`, manual_checks: g.notes ? [g.notes] : [], provider: g.provider } })
+  const downloadAll = () => {
+    const parts = (b?.items || []).filter(i => i.code).map(i => `// ===== ${i.code.path}  (${i.code.level}, ${i.code.provider})\n// run: ${i.code.run}\n\n${i.code.code}\n`)
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([parts.join('\n\n')], { type: 'text/plain;charset=utf-8' }))
+    a.download = `generated-tests-${b.subject || b.id}.txt`; a.click(); URL.revokeObjectURL(a.href)
+  }
+
+  return (
+    <div className="grid xl:grid-cols-[22rem_1fr] gap-4">
+      <Card title={`Batches (${batches.length})`} icon={FlaskConical}>
+        {!batches.length && <p className="text-xs text-gray-500">No generated tests yet. In the AI Test Advisor, suggest tests for a ticket or domain, then click “Generate all” or “Generate &amp; run all”.</p>}
+        <div className="space-y-1.5">
+          {batches.map(x => (
+            <button key={x.id} onClick={() => setSel(x.id)}
+                    className={`w-full text-left border rounded p-2 text-xs ${sel === x.id ? 'border-brand-500 bg-brand-50 dark:bg-slate-800' : 'border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-800'}`}>
+              <div className="flex items-center gap-1.5"><b>#{x.id} {x.subject}</b>{x.pending > 0 && <Loader2 className="h-3 w-3 animate-spin text-brand-600" />}
+                <span className="ml-auto text-gray-400">{ago(x.created_at)}</span></div>
+              <div className="flex flex-wrap gap-1 mt-1">
+                <Pill tone="purple">{x.provider}</Pill>
+                <Pill tone={x.generated === x.total ? 'green' : 'gray'}>{x.generated}/{x.total} generated</Pill>
+                {x.gen_errors > 0 && <Pill tone="red">{x.gen_errors} errors</Pill>}
+                {(x.passed + x.failed) > 0 && <Pill tone={x.failed ? 'red' : 'green'}>{x.passed} passed · {x.failed} failed</Pill>}
+              </div>
+            </button>
+          ))}
+        </div>
+      </Card>
+
+      <Card title={b ? `Batch #${b.id} — ${b.subject}` : 'Generated tests'} icon={Wand2}
+            right={b && <span className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="flex items-center gap-1" title="Off: the harness blocks every API write (read-only run)"><input type="checkbox" checked={writes} onChange={e => setWrites(e.target.checked)} />allow writes on k1-ng-dev</label>
+              <button className="btn-primary text-xs flex items-center gap-1" disabled={busy || runM.isPending || !b.items.some(i => i.code?.lab_script)} onClick={() => runM.mutate(null)}>
+                {busy || runM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}Run all on k1-ng-dev</button>
+              <button className="btn-secondary text-xs" disabled={!b.items.some(i => i.code)} onClick={downloadAll}>Download all</button>
+              <button className="text-gray-400 hover:text-red-500" title="Delete this batch" onClick={() => window.confirm(`Delete batch #${b.id}? (The Lab runs stay in the Lab history.)`) && delM.mutate(b.id)}><Trash2 className="h-3.5 w-3.5" /></button>
+            </span>}>
+        {!b && <p className="text-sm text-gray-500">{det.isLoading ? 'Loading…' : 'Choose a batch.'}</p>}
+        <ErrorBox error={runM.error || det.error} />
+        {b && (
+          <div className="space-y-2">
+            {b.analysis && <p className="text-xs text-gray-600 dark:text-slate-400 line-clamp-3">{b.analysis}</p>}
+            <p className="text-xs text-gray-500">
+              {b.items.filter(i => i.state === 'done').length}/{b.items.length} generated · {b.items.filter(i => i.code?.lab_script).length} can run in the Lab (ui / api) ·
+              {' '}{b.items.filter(i => i.run_state === 'passed').length} passed · {b.items.filter(i => ['failed', 'error'].includes(i.run_state)).length} failed
+              {b.issue_key && <> · <JiraLink k={b.issue_key} base={jiraBase} /></>}
+            </p>
+            {b.items.map(it => {
+              const t = it.test, g = it.code
+              return (
+                <div key={it.i} className="border border-gray-200 dark:border-slate-700 rounded text-xs">
+                  <div className="flex flex-wrap items-center gap-2 p-2">
+                    <button onClick={() => setOpen(o => ({ ...o, [it.i]: !o[it.i] }))} disabled={!g}>
+                      <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open[it.i] ? 'rotate-90' : ''} ${g ? '' : 'opacity-30'}`} /></button>
+                    <Pill tone={t.priority === 'P0' ? 'red' : t.priority === 'P1' ? 'amber' : 'gray'}>{t.priority}</Pill>
+                    <b className="flex-1 min-w-[14rem]">{t.title}</b>
+                    <Pill tone="blue">{t.level}</Pill>
+                    <span className="flex items-center gap-1">code {it.state === 'generating' && <Loader2 className="h-3 w-3 animate-spin" />}<Pill tone={genTone(it.state)}>{it.state === 'done' ? 'ready' : it.state}</Pill></span>
+                    {g?.lab_script
+                      ? <span className="flex items-center gap-1">run {it.run_state === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
+                          {it.run_state ? <Pill tone={genTone(it.run_state)}>{it.run_state}</Pill> : <span className="text-gray-400">not run</span>}</span>
+                      : g && <span className="text-gray-400" title="Unit, contract, load and chaos tests run in the repo, not in the Lab">repo only</span>}
+                    {it.run_id && <button className="text-brand-600 hover:underline" onClick={() => openInLab(g, it.run_id)}>run #{it.run_id}</button>}
+                    {g?.lab_script && !['queued', 'running'].includes(it.run_state) &&
+                      <button className="btn-secondary text-[11px] px-2 py-0.5 flex items-center gap-1" disabled={runM.isPending} onClick={() => runM.mutate([it.i])}><Play className="h-3 w-3" />{it.run_state ? 'Run again' : 'Run'}</button>}
+                  </div>
+                  {it.error && <p className="px-2 pb-2 text-red-600 dark:text-red-400">{it.error}</p>}
+                  {open[it.i] && g && <div className="p-2 pt-0"><GeneratedTestCode g={g} onLab={(x) => openInLab(x)} /></div>}
+                </div>
+              )
+            })}
+            <p className="text-xs text-gray-400">Code is written 3 tests at a time and follows the closest existing tests in the NextGen repo; ui / api tests also get a Lab version that runs on k1-ng-dev (one run at a time, one QA account). Review the code before committing it to the repo.</p>
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}
+
+function Advisor({ snap, target, jiraBase, toLab, toGenerated }) {
   const cfgQ = useQuery({ queryKey: ['ng-settings'], queryFn: () => get('/settings') })
   const hasGrok = cfgQ.data?.grok?.api_key
   const [mode, setMode] = useState(target?.domain ? 'domain' : 'ticket')
@@ -2900,11 +3857,12 @@ function Advisor({ snap, target, jiraBase, toLab }) {
       setCode(c => ({ ...c, [i]: { data } }))
     } catch (e) { setCode(c => ({ ...c, [i]: { error: e } })) }
   }
-  const genAll = async () => {
-    const todo = r.automation_tests.map((_, i) => i).filter(i => !code[i]?.data && !code[i]?.pending)
-    for (let k = 0; k < todo.length; k += 3) await Promise.all(todo.slice(k, k + 3).map(genCode))   // 3 at a time
-  }
-  const anyPending = Object.values(code).some(c => c.pending)
+  const [batchWrites, setBatchWrites] = useState(true)
+  const batch = useMutation({
+    mutationFn: (run) => post('/ai/advisor-batches', { tests: r.automation_tests, provider, run, allow_writes: batchWrites, analysis: r.analysis,
+      ...(mode === 'ticket' ? { issue_key: (r.subject || key).trim() } : { domain: r.subject || domain }) }),
+    onSuccess: (b) => toGenerated?.(b.id),
+  })
   const openInLab = (g) => toLab?.({ name: `${g.issue_key ? g.issue_key + ' — ' : ''}${g.title}`, script: g.lab_script, issue_key: g.issue_key || '',
     notes: { explanation: `Lab version of the Advisor test "${g.title}" (${g.level}). The repo file is ${g.path}.`, manual_checks: g.notes ? [g.notes] : [], provider: g.provider } })
   const sel = 'border border-gray-300 dark:border-slate-600 dark:bg-slate-800 rounded px-2 py-1 text-xs'
@@ -2953,9 +3911,15 @@ function Advisor({ snap, target, jiraBase, toLab }) {
               </div>
             </Card>
             <Card title={`Automation tests (${r.automation_tests.length})`} icon={FlaskConical}
-                  right={<button className="btn-primary text-xs flex items-center gap-1" disabled={anyPending} onClick={genAll}
-                                 title={`Write the code for every test with ${provider === 'grok' ? 'Grok' : 'Claude'}, 3 at a time`}>
-                    {anyPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}Generate all</button>}>
+                  right={<span className="flex flex-wrap items-center gap-2 text-xs">
+                    <label className="flex items-center gap-1" title="Off: the Lab blocks every API write (read-only run)"><input type="checkbox" checked={batchWrites} onChange={e => setBatchWrites(e.target.checked)} />allow writes</label>
+                    <button className="btn-secondary text-xs flex items-center gap-1" disabled={batch.isPending} onClick={() => batch.mutate(false)}
+                            title={`Write the code for every test with ${provider === 'grok' ? 'Grok' : 'Claude'} (3 at a time) — opens the Generated tests tab`}>
+                      <Wand2 className="h-3.5 w-3.5" />Generate all</button>
+                    <button className="btn-primary text-xs flex items-center gap-1" disabled={batch.isPending} onClick={() => batch.mutate(true)}
+                            title="Write the code for every test, then run the ui / api ones on k1-ng-dev in the Playwright Lab — opens the Generated tests tab">
+                      {batch.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}Generate &amp; run all</button></span>}>
+              <ErrorBox error={batch.error} />
               <Table max={900} columns={['P', 'Test', 'Level', 'Where', 'Sketch', 'Code']}
                      rows={r.automation_tests.map((t, i) => [<Pill tone={t.priority === 'P0' ? 'red' : t.priority === 'P1' ? 'amber' : 'gray'}>{t.priority}</Pill>,
                        <b>{t.title}</b>, <Pill tone="blue">{t.level}</Pill>, <span className="font-mono">{t.where}</span>, t.sketch,

@@ -17,6 +17,7 @@ NG_HARNESS_API = """NEXTGEN HARNESS API (the script BODY runs inside an async fu
   step(name, fn)             a named, timed, screenshotted step inside a test — throws on failure
   expect.visible(sel, ms?)   expect.hidden(sel, ms?)   expect.text(words, ms?)   expect.count(sel, min?) → n
   expect.ok(cond, message)   expect.noFailedRequests(pathPart?)  — fails on any 4xx/5xx XHR in the current test
+  api(method, path, body?)   authenticated API call (reuses the page's Bearer token; path under /api/v1) → {status, ok, headers, body}
   log(...)                   records an observed value in the run log (the judge reads it)
   CFG.url  CFG.allowWrites   base URL (no trailing slash) / whether API writes reach the server
 When writes are blocked every POST/PUT/PATCH/DELETE under /api is answered 418 and listed as a blocked write.

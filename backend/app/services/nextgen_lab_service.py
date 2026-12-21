@@ -40,7 +40,7 @@ DEFAULT_ROUTES = ["/overview", "/activity", "/users", "/roles", "/organizations"
 HARNESS = r"""
 const { chromium } = require('playwright');
 const CFG = JSON.parse(process.env.LAB_CONFIG);
-const out = { steps: [], tests: [], console: [], failedRequests: [], blockedWrites: [], passed: false, error: null,
+const out = { steps: [], tests: [], console: [], failedRequests: [], blockedWrites: [], apiCalls: [], pages: [], passed: false, error: null,
               allowWrites: CFG.allowWrites !== false };
 const log = (...a) => console.log('[lab]', ...a);
 // POSTs that only read data (or sign in) — allowed even when writes are blocked.
@@ -52,13 +52,26 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
   catch (e) { log('bundled Chromium unavailable, using installed Chrome'); browser = await chromium.launch({ channel: 'chrome' }); }
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
-  let currentTest = null;
+  let currentTest = null, currentStep = null;
+  // evidence: every page the browser landed on (main frame only)
+  page.on('framenavigated', f => { if (f !== page.mainFrame()) return; const u = f.url().replace(CFG.url, '') || '/';
+    if (out.pages.length < 80 && out.pages[out.pages.length - 1]?.url !== u) out.pages.push({ url: u, step: currentStep, test: currentTest && currentTest.id }); });
+  const clip = (v, n) => { try { return (typeof v === 'string' ? v : JSON.stringify(v)).slice(0, n); } catch (_) { return ''; } };
+  function recordCall(method, url, status, ms, body, resBody, blocked) {
+    if (out.apiCalls.length >= 200) return;
+    out.apiCalls.push({ m: method, p: url.replace(CFG.url, ''), s: status, ms, blocked: !!blocked, step: currentStep,
+                        test: currentTest && currentTest.id, req: body === undefined ? '' : clip(body, 500), res: clip(resBody, 1200) });
+  }
   page.on('console', m => { if (m.type() === 'error' && !/418|teapot/.test(m.text())) out.console.push(m.text().slice(0, 300)); });
   page.on('response', r => {
     const t = r.request().resourceType();
     if ((t === 'xhr' || t === 'fetch') && r.status() >= 400 && r.status() !== 418)
       out.failedRequests.push(`${r.status()} ${r.request().method()} ${r.url().replace(CFG.url, '')}`.slice(0, 250));
   });
+  // K1-NG authenticates API calls with a short-lived Bearer token held in memory (the cookie only carries the
+  // refresh token), so api() reuses the newest Authorization header the signed-in page itself sent.
+  let bearer = null;
+  page.on('request', q => { const a = q.headers()['authorization']; if (a && /^bearer /i.test(a) && q.url().includes('/api/')) bearer = a; });
   // Version Validation read-only runs: every API write is answered 418 instead of reaching the server.
   if (CFG.allowWrites === false) {
     await page.route('**/api/**', route => {
@@ -72,11 +85,14 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
   async function snap() { const p = `${CFG.shotPrefix}_${++shots}.png`; await page.screenshot({ path: p }).catch(() => {}); return shots; }
   async function step(name, fn) {
     const t0 = Date.now(); log('step:', name);
+    const prevStep = currentStep; currentStep = name;
     try {
       await fn();
+      currentStep = prevStep;
       out.steps.push({ name, ok: true, ms: Date.now() - t0, shot: await snap(), url: page.url(), test: currentTest && currentTest.id });
       log(`  ok (${Date.now() - t0} ms)`);
     } catch (e) {
+      currentStep = prevStep;
       const msg = String((e && e.message) || e).split('\n')[0].slice(0, 600);
       const detail = String((e && e.message) || e).slice(0, 2500);
       // what the page actually offered at the moment of failure — the "Explain failure" AI reads it
@@ -121,6 +137,10 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
     await page.waitForTimeout(600);
   }
   async function login(user = CFG.user, password = CFG.password) {
+    try { return await loginOnce(user, password); }
+    catch (e) { log('login failed, retrying once:', String(e.message || e).slice(0, 120)); await page.waitForTimeout(5000); return await loginOnce(user, password); }
+  }
+  async function loginOnce(user, password) {
     if (!user || !password) throw new Error('No QA account configured in the settings');
     const loginPath = CFG.loginPath || '/sign-in';
     await page.goto(CFG.url + loginPath, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -138,6 +158,30 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
     // logged in = off the login route AND no visible password field (the app can sit on "/" before redirecting)
     if (String(page.url()).includes(loginPath) || await pwd.isVisible().catch(() => false))
       throw new Error('Login failed — still on the login page as ' + user);
+  }
+  async function api(method, path, body, headers = {}) {
+    method = String(method || 'GET').toUpperCase();
+    const url = /^https?:/.test(path) ? path : CFG.url + (String(path).startsWith('/api/') ? path : '/api/v1' + (String(path).startsWith('/') ? '' : '/') + path);
+    if (!bearer) {   // make the app call its API once so its token is seen
+      await open('/overview').catch(() => {});
+      for (let i = 0; i < 20 && !bearer; i++) await page.waitForTimeout(500);
+      if (!bearer) throw new Error('api(): no Bearer token seen — call login() first');
+    }
+    if (CFG.allowWrites === false && !['GET', 'HEAD', 'OPTIONS'].includes(method) && !READ_POST.some(rx => rx.test(url))) {
+      out.blockedWrites.push(`${method} ${url.replace(CFG.url, '')} ${JSON.stringify(body || '').slice(0, 160)}`.slice(0, 300));
+      log('api(): write blocked (read-only run):', method, url.replace(CFG.url, ''));
+      recordCall(method, url, 418, 0, body, 'blocked by the read-only guard — never sent', true);
+      return { status: 418, ok: false, blocked: true, headers: {}, body: { blockedByQaGuard: true } };
+    }
+    const tc = Date.now();
+    const res = await page.request.fetch(url, { method, headers: { authorization: bearer, ...headers },
+      ...(body !== undefined ? { data: body } : {}), failOnStatusCode: false, timeout: 30000 });
+    const text = await res.text().catch(() => '');
+    let parsed = text; try { parsed = JSON.parse(text); } catch (_) {}
+    if (res.status() >= 400 && res.status() !== 418) out.failedRequests.push(`${res.status()} ${method} ${url.replace(CFG.url, '')}`.slice(0, 250));
+    recordCall(method, url, res.status(), Date.now() - tc, body, parsed);
+    log(`  api ${method} ${url.replace(CFG.url, '')} -> ${res.status()}`);
+    return { status: res.status(), ok: res.ok(), headers: res.headers(), body: parsed };
   }
   const expect = {
     async visible(selector, ms = 15000) { await page.locator(selector).first().waitFor({ state: 'visible', timeout: ms }); },
@@ -326,6 +370,14 @@ class NextGenLabService:
             r = await session.get(NextGenLabRunORM, run_id)
             res = json.loads(r.result_json) if r.result_json else {}
             res["explanation"] = explanation
+            r.result_json = json.dumps(res)
+            await session.commit()
+
+    async def save_result_field(self, run_id: int, field: str, value) -> None:
+        async with get_session_factory()() as session:
+            r = await session.get(NextGenLabRunORM, run_id)
+            res = json.loads(r.result_json) if r.result_json else {}
+            res[field] = value
             r.result_json = json.dumps(res)
             await session.commit()
 

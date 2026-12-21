@@ -6,7 +6,7 @@ import { BASE_URL } from '../services/api'
 import {
   ShieldCheck, Loader2, Play, RefreshCw, X, CheckCircle2, XCircle, ExternalLink, Bug, BookOpen, Layers, Users,
   ListChecks, ChevronDown, ChevronRight, AlertTriangle, Plus, Trash2, Send, Code2, Server, Cpu, Image as ImageIcon,
-  ArrowRightLeft, MessageSquare, RotateCcw, Gavel,
+  ArrowRightLeft, MessageSquare, RotateCcw, Gavel, PlayCircle,
 } from 'lucide-react'
 
 // Version Validation — classic K1 (TMT0) and K1-NG NextGen (K1NG): version → epics / stories / bugs → AI validation with
@@ -167,14 +167,27 @@ function ItemRow({ it, base, selected, onSelect, onOpen, onValidate, busy }) {
   )
 }
 
-function Board({ data, filters, selected, setSelected, onOpen, onValidate, busy }) {
+// Board "Show" options. The epic modes group by epic, start collapsed, and keep only work under an epic
+// (epics_bugs also keeps bugs that have no epic). An epic is never validated itself: its stories/bugs are.
+const TYPE_OPTS = [['all', 'Stories + bugs'], ['epics', 'Epics (their stories)'], ['epics_bugs', 'Epics + bugs'],
+  ['story', 'Stories'], ['bug', 'Bugs'], ['task', 'Tasks'], ['everything', 'Everything']]
+const EPIC_MODES = ['epics', 'epics_bugs']
+const typeMatch = (it, t) => (t === 'all' ? it.kind !== 'task'
+  : t === 'epics' ? !!it.epic && it.kind === 'story'
+  : t === 'epics_bugs' ? (it.kind === 'bug' || (!!it.epic && it.kind === 'story'))
+  : t === 'everything' || t === it.kind)
+const valMatch = (it, v) => v === 'all' || (v === 'none' ? !it.validation : v === 'failed'
+  ? ['not_fixed', 'failed', 'partial', 'partially_fixed'].includes(it.validation?.verdict) : !!it.validation)
+const boardVisible = (it, filters) => typeMatch(it, filters.type) && catMatch(it, filters.cat)
+  && (!filters.text || `${it.key} ${it.summary} ${it.assignee}`.toLowerCase().includes(filters.text.toLowerCase()))
+  && valMatch(it, filters.val)
+const runnable = (it) => !it.validation || !ACTIVE.includes(it.validation.status)
+
+function Board({ data, filters, selected, setSelected, onOpen, onValidate, onValidateMany, busy }) {
   const [open, setOpen] = useState({})
   const base = data.jira_base
-  const visible = (it) => (filters.type === 'all' ? it.kind !== 'task' : filters.type === 'everything' || filters.type === it.kind)
-    && catMatch(it, filters.cat)
-    && (!filters.text || `${it.key} ${it.summary} ${it.assignee}`.toLowerCase().includes(filters.text.toLowerCase()))
-    && (filters.val === 'all' || (filters.val === 'none' ? !it.validation : filters.val === 'failed'
-      ? ['not_fixed', 'failed', 'partial', 'partially_fixed'].includes(it.validation?.verdict) : !!it.validation))
+  const epicMode = EPIC_MODES.includes(filters.type)
+  const visible = (it) => boardVisible(it, filters)
   const groups = useMemo(() => {
     const byEpic = {}
     for (const it of data.items) if (visible(it)) (byEpic[it.epic || '__none'] ||= []).push(it)
@@ -188,8 +201,9 @@ function Board({ data, filters, selected, setSelected, onOpen, onValidate, busy 
     <div className="space-y-3">
       {groups.map(({ epic, items }) => {
         const id = epic?.key || '__none'
-        const isOpen = open[id] !== false
+        const isOpen = open[id] ?? !epicMode
         const done = items.filter(i => i.validation?.status === 'done').length
+        const todo = items.filter(runnable)
         return (
           <div key={id} className="card overflow-hidden">
             <div className="flex items-center gap-2 px-3 py-2 bg-gray-50 dark:bg-slate-800/70 text-sm">
@@ -200,6 +214,10 @@ function Board({ data, filters, selected, setSelected, onOpen, onValidate, busy 
                 <StatusControl it={epic} />{!epic.in_version && <Pill title="The epic itself has another fix version">other version</Pill>}</>
                 : <span className="font-semibold flex-1">No epic</span>}
               <span className="text-xs text-gray-500">{items.filter(i => i.kind === 'story').length} stories · {items.filter(i => i.kind === 'bug').length} bugs{items.some(i => i.kind === 'task') ? ` · ${items.filter(i => i.kind === 'task').length} tasks` : ''} · {done} validated</span>
+              {todo.length > 0 && <button disabled={busy} className="btn-primary text-[11px] px-2 py-0.5 flex items-center gap-1"
+                title={`Validate every ${epic ? 'item of this epic' : 'item here'} shown by the filters (${todo.length}); items already running are skipped`}
+                onClick={() => window.confirm(`Validate ${todo.length} item(s) of ${epic ? epic.key : 'No epic'}?\n${todo.filter(i => i.validation).length} already have a validation and will run again.`) && onValidateMany(todo.map(i => i.key))}>
+                <Play className="h-3 w-3" />{epic ? 'Validate epic' : 'Validate all'} ({todo.length})</button>}
             </div>
             {isOpen && items.map(it => <ItemRow key={it.key} it={it} base={base} selected={selected.has(it.key)} onSelect={sel} onOpen={onOpen} onValidate={onValidate} busy={busy} />)}
           </div>
@@ -213,16 +231,19 @@ function Board({ data, filters, selected, setSelected, onOpen, onValidate, busy 
 const PRIO = { Highest: 0, Critical: 0, Blocker: 0, High: 1, Major: 1, Medium: 2, Low: 3, Minor: 3, Lowest: 4, Trivial: 4 }
 const VAL_ORDER = (v) => (!v ? 0 : ACTIVE.includes(v.status) ? 1 : v.status === 'awaiting_approval' ? 2 : v.status === 'error' ? 3 : 4)
 
+function bugsVisible(data, filters) {
+  const epicName = Object.fromEntries(data.epics.map(e => [e.key, e.summary]))
+  const q = filters.text.toLowerCase()
+  return data.items.filter(it => it.kind === 'bug' && catMatch(it, filters.cat)
+    && (!q || `${it.key} ${it.summary} ${it.assignee} ${epicName[it.epic] || ''}`.toLowerCase().includes(q))
+    && valMatch(it, filters.val))
+}
+
 function AllBugs({ data, filters, selected, setSelected, onOpen, onValidate, busy }) {
   const [sort, setSort] = useState({ col: 'priority', dir: 1 })
   const epicName = useMemo(() => Object.fromEntries(data.epics.map(e => [e.key, e.summary])), [data])
   const rows = useMemo(() => {
-    const q = filters.text.toLowerCase()
-    const r = data.items.filter(it => it.kind === 'bug'
-      && catMatch(it, filters.cat)
-      && (!q || `${it.key} ${it.summary} ${it.assignee} ${epicName[it.epic] || ''}`.toLowerCase().includes(q))
-      && (filters.val === 'all' || (filters.val === 'none' ? !it.validation : filters.val === 'failed'
-        ? ['not_fixed', 'failed', 'partial', 'partially_fixed'].includes(it.validation?.verdict) : !!it.validation)))
+    const r = bugsVisible(data, filters)
     const key = {
       key: (i) => +i.key.split('-')[1], summary: (i) => i.summary.toLowerCase(), status: (i) => i.status,
       priority: (i) => PRIO[i.priority] ?? 5, assignee: (i) => i.assignee, epic: (i) => epicName[i.epic] || '~',
@@ -728,6 +749,11 @@ export default function VersionValidationPage() {
   const list = listQ.data || []
   const pending = list.filter(v => v.status === 'awaiting_approval').length
   const running = list.filter(v => ACTIVE.includes(v.status)).length
+  const envName = envQ.data?.find(e => e.id === envId)?.name
+  const runAllItems = useMemo(() => !data ? []
+    : (view === 'bugs' ? bugsVisible(data, filters) : view === 'board' ? data.items.filter(it => boardVisible(it, filters)) : []).filter(runnable), [data, filters, view])
+  const runAllKeys = runAllItems.map(i => i.key)
+  const runAllRerun = runAllItems.filter(i => i.validation).length
 
   return (
     <div className="flex-1 overflow-auto">
@@ -774,7 +800,7 @@ export default function VersionValidationPage() {
           </div>
 
           {(view === 'board' || view === 'bugs') && <div className="flex gap-2 flex-wrap items-center text-xs">
-            {view === 'board' && <select className={inp} value={filters.type} onChange={e => setFilters(f => ({ ...f, type: e.target.value }))}><option value="all">Stories + bugs</option><option value="story">Stories</option><option value="bug">Bugs</option><option value="task">Tasks</option><option value="everything">Everything</option></select>}
+            {view === 'board' && <select className={inp} value={filters.type} onChange={e => setFilters(f => ({ ...f, type: e.target.value }))}>{TYPE_OPTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>}
             <select className={inp} value={filters.cat} onChange={e => setFilters(f => ({ ...f, cat: e.target.value }))}>
               {product === 'nextgen'
                 ? <><option value="all">Any status</option><option value="dev">Still with dev (before Inspection)</option><option value="rft">Ready for test (Inspection)</option><option value="done">Done</option></>
@@ -785,6 +811,11 @@ export default function VersionValidationPage() {
             <label className="flex items-center gap-1" title="How many validations run at the same time on the environment; the rest wait in the queue">Run in parallel
               <select className={inp} value={parQ.data?.limit || 4} onChange={e => setPar.mutate(+e.target.value)}>{Array.from({ length: parQ.data?.max || 8 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n}</option>)}</select>
               {parQ.data && (parQ.data.active > 0 || parQ.data.waiting > 0) && <span className="text-gray-500">{parQ.data.active} running · {parQ.data.waiting} waiting</span>}</label>
+            {runAllKeys.length > 0 && <button className="btn-primary text-sm flex items-center gap-1" disabled={startMany.isPending || !envId}
+              title="Validate everything the current filters show (items already running are skipped)"
+              onClick={() => window.confirm(`Run all ${runAllKeys.length} shown item(s) on ${envName}${writes ? ' (writes allowed)' : ' (read-only)'}?\n`
+                + `${runAllRerun} already have a validation and will run again. They run ${parQ.data?.limit || 4} at a time; the rest wait in the queue.`) && startMany.mutate(runAllKeys)}>
+              {startMany.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlayCircle className="h-4 w-4" />}Run all ({runAllKeys.length})</button>}
             {selected.size > 0 && <button className="btn-secondary text-sm" onClick={() => setSelected(new Set())}>Clear</button>}
             {selected.size > 0 && <button className="btn-primary text-sm flex items-center gap-1" disabled={startMany.isPending || !envId} onClick={() => startMany.mutate([...selected])}>
               {startMany.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}Validate {selected.size} selected in parallel on {envQ.data?.find(e => e.id === envId)?.name}</button>}
@@ -792,7 +823,7 @@ export default function VersionValidationPage() {
           <ErrorBox error={boardQ.error || startMany.error || (startMany.data?.errors?.length ? startMany.data.errors.map(e => `${e.key}: ${e.error}`).join(' · ') : null)} />
           {boardQ.isLoading && <Loader2 className="h-6 w-6 animate-spin" />}
           {data && view === 'bugs' && <AllBugs data={data} filters={filters} selected={selected} setSelected={setSelected} onOpen={setOpenId} onValidate={(k) => startMany.mutate([k])} busy={startMany.isPending} />}
-          {data && view === 'board' && <Board data={data} filters={filters} selected={selected} setSelected={setSelected} onOpen={setOpenId} onValidate={(k) => startMany.mutate([k])} busy={startMany.isPending} />}
+          {data && view === 'board' && <Board data={data} filters={filters} selected={selected} setSelected={setSelected} onOpen={setOpenId} onValidate={(k) => startMany.mutate([k])} onValidateMany={(ks) => startMany.mutate(ks)} busy={startMany.isPending} />}
           {data && view === 'daily' && <Daily data={data} onOpen={setOpenId} onValidate={(k) => startMany.mutate([k])} busy={startMany.isPending} />}
           {view === 'backlog' && <Backlog list={list} onOpen={setOpenId} />}
           <p className="text-[11px] text-gray-500">{product === 'nextgen' && <><b>NextGen:</b> Jira K1NG on the k1-ng-dev environment; the debugger reads the monorepo's deployed branch and checks whether the fix commits are in the running build; Inspection = ready for test. </>}

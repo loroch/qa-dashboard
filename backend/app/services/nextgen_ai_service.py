@@ -106,8 +106,9 @@ _LAB_BODY_HELP = """a version of the same check for the dashboard's Playwright L
             It is the BODY of an async function (no imports, no browser launch) with: page, context, login() (signs in
             as the QA account; call it first), open(route) (navigate + wait for render; NEVER wait for 'networkidle'),
             step(name, async fn) (named, timed, screenshotted; throws on failure), expect.visible(selector),
-            expect.text(words), expect.ok(cond, msg), log(...), CFG.url. For API checks use page.request with CFG.url + '/api/v1/...'
-            after login(). Read-only unless the test must create data — then name it 'QA-HUB <timestamp>' and delete it
+            expect.text(words), expect.ok(cond, msg), log(...), CFG.url. For API checks call
+            api(method, path, body?) after login() — e.g. await api('GET', '/users?limit=50') — it adds the signed-in
+            Bearer token (a bare page.request gets 401) and returns {status, ok, headers, body}; path is under /api/v1. Read-only unless the test must create data — then name it 'QA-HUB <timestamp>' and delete it
             in a final step."""
 
 
@@ -315,7 +316,8 @@ Return:
   code      the complete file, ready to commit: real assertions, test data named 'QA-HUB <timestamp>' and cleanup
   run       the command to run it locally (from the samples / README)
   notes     what it needs (accounts, flags, seeded data, a chaos proxy…) and anything you assumed
-  lab_script {_LAB_BODY_HELP if runnable else 'empty string — this level cannot run in the Lab'}"""
+  lab_script {_LAB_BODY_HELP if runnable else 'empty string — this level cannot run in the Lab'}
+{await self.api_block() if runnable else ''}"""
         schema = {"type": "object", "properties": {
             "path": {"type": "string"}, "language": {"type": "string"}, "code": {"type": "string"},
             "run": {"type": "string"}, "notes": {"type": "string"}, "lab_script": {"type": "string"}},
@@ -338,6 +340,135 @@ Return:
         data["level"] = level
         data["issue_key"] = issue_key
         return data
+
+    # ------------------------------------------------------------------
+    # Generated tests: an Advisor batch — generate the code of every automation test, and optionally run the Lab
+    # versions on the dev environment. Batches are kept (last 30) for the "Generated tests" tab.
+    _BATCH_KEY = "nextgen_advisor_batches"
+
+    async def _batches(self) -> list:
+        if getattr(self, "_batch_cache", None) is None:
+            self._batch_cache = await self.hub._get_setting(self._BATCH_KEY) or []
+            self._batch_lock = asyncio.Lock()
+            for b in self._batch_cache:      # a restart interrupted these
+                for it in b["items"]:
+                    if it.get("state") in ("queued", "generating"):
+                        it["state"] = "error"; it["error"] = "Interrupted by a server restart"
+                    if it.get("run_state") == "queued":
+                        it["run_state"] = None
+        return self._batch_cache
+
+    async def _save_batches(self):
+        await self.hub._put_setting(self._BATCH_KEY, self._batch_cache[:30])
+
+    async def _batch(self, bid: int) -> dict:
+        b = next((x for x in await self._batches() if x["id"] == bid), None)
+        if not b:
+            raise ValueError(f"No generated-tests batch #{bid}")
+        return b
+
+    async def create_batch(self, tests: list, issue_key: Optional[str], domain: Optional[str], provider: str,
+                           run: bool, allow_writes: bool, analysis: str = "") -> dict:
+        if not tests:
+            raise ValueError("No automation tests to generate")
+        batches = await self._batches()
+        bid = max([b["id"] for b in batches], default=0) + 1
+        b = {"id": bid, "subject": issue_key or domain or "", "issue_key": issue_key, "domain": domain,
+             "provider": provider, "run": run, "allow_writes": allow_writes, "analysis": analysis[:2000],
+             "created_at": datetime.now(timezone.utc).isoformat(),
+             "items": [{"i": i, "test": t, "state": "queued", "code": None, "error": None,
+                        "run_id": None, "run_state": "queued" if run and t.get("level") in ("ui-e2e", "api-e2e") else None}
+                       for i, t in enumerate(tests)]}
+        batches.insert(0, b)
+        await self._save_batches()
+        task = asyncio.create_task(self._run_batch(bid, generate=True, run=run))
+        self._bg = getattr(self, "_bg", set()); self._bg.add(task); task.add_done_callback(self._bg.discard)
+        return b
+
+    async def run_batch(self, bid: int, allow_writes: Optional[bool] = None, only: Optional[list] = None) -> dict:
+        """Run (again) the Lab versions of a batch's generated tests."""
+        b = await self._batch(bid)
+        if allow_writes is not None:
+            b["allow_writes"] = bool(allow_writes)
+        n = 0
+        for it in b["items"]:
+            if (only is None or it["i"] in only) and (it.get("code") or {}).get("lab_script") and it.get("run_state") not in ("queued", "running"):
+                it["run_state"] = "queued"; it["run_id"] = None; n += 1
+        if not n:
+            raise ValueError("Nothing to run: no generated test has a Lab version yet")
+        b["run"] = True
+        await self._save_batches()
+        task = asyncio.create_task(self._run_batch(bid, generate=False, run=True))
+        self._bg = getattr(self, "_bg", set()); self._bg.add(task); task.add_done_callback(self._bg.discard)
+        return b
+
+    async def _run_batch(self, bid: int, generate: bool, run: bool):
+        from app.services.nextgen_lab_service import get_nextgen_lab_service
+        b = await self._batch(bid)
+        lab = get_nextgen_lab_service()
+        sem_gen, sem_run = asyncio.Semaphore(3), asyncio.Semaphore(1)   # one Lab run at a time: one QA account
+
+        async def one(it):
+            if generate and it["state"] == "queued":
+                async with sem_gen:
+                    it["state"] = "generating"; await self._save_batches()
+                    try:
+                        it["code"] = await self.advisor_test_code(it["test"], b.get("issue_key"), b.get("domain"), b["provider"])
+                        it["state"] = "done"
+                    except Exception as exc:
+                        it["state"] = "error"; it["error"] = str(exc)[:500]
+                        if it.get("run_state") == "queued":
+                            it["run_state"] = None
+                    await self._save_batches()
+            if run and it.get("run_state") == "queued":
+                script = (it.get("code") or {}).get("lab_script")
+                if not script:
+                    it["run_state"] = None; await self._save_batches(); return
+                async with sem_run:
+                    try:
+                        cfg = await self.hub.get_config(reveal=True)
+                        r = await lab.create_run(f"Advisor #{bid} — {it['test'].get('title', '')[:120]}", script, cfg,
+                                                 issue_key=b.get("issue_key"), kind="advisor",
+                                                 allow_writes=None if b.get("allow_writes") else False)
+                        it["run_id"] = r["id"]; it["run_state"] = "running"; await self._save_batches()
+                        for _ in range(400):           # up to ~20 min per test
+                            await asyncio.sleep(3)
+                            rr = await lab.get_run(r["id"])
+                            if rr and rr["status"] not in ("pending", "running"):
+                                it["run_state"] = rr["status"]
+                                break
+                        else:
+                            it["run_state"] = "error"
+                    except Exception as exc:
+                        it["run_state"] = "error"; it["error"] = (it.get("error") or "") + f" Run: {str(exc)[:300]}"
+                    await self._save_batches()
+
+        await asyncio.gather(*(one(it) for it in b["items"]))
+        b["finished_at"] = datetime.now(timezone.utc).isoformat()
+        await self._save_batches()
+
+    async def list_batches(self) -> list:
+        out = []
+        for b in await self._batches():
+            its = b["items"]
+            out.append({k: b[k] for k in ("id", "subject", "issue_key", "domain", "provider", "run", "created_at") if k in b}
+                       | {"finished_at": b.get("finished_at"), "total": len(its),
+                          "generated": sum(1 for i in its if i["state"] == "done"),
+                          "gen_errors": sum(1 for i in its if i["state"] == "error"),
+                          "pending": sum(1 for i in its if i["state"] in ("queued", "generating") or i.get("run_state") in ("queued", "running")),
+                          "runnable": sum(1 for i in its if (i.get("code") or {}).get("lab_script")),
+                          "passed": sum(1 for i in its if i.get("run_state") == "passed"),
+                          "failed": sum(1 for i in its if i.get("run_state") in ("failed", "error"))})
+        return out
+
+    async def get_batch(self, bid: int) -> dict:
+        return await self._batch(bid)
+
+    async def delete_batch(self, bid: int) -> dict:
+        batches = await self._batches()
+        self._batch_cache = [b for b in batches if b["id"] != bid]
+        await self._save_batches()
+        return {"ok": True}
 
     # ------------------------------------------------------------------
     async def epic_lab_script(self, epic_key: str) -> dict:
@@ -371,9 +502,12 @@ The body runs inside an async function. Available (do not import, do not launch 
   open(route)              navigate to CFG.url + route and wait for render
   step(name, async fn)     named, timed, screenshotted step — throws on failure
   expect.visible(selector), expect.text(words), expect.ok(condition, message)
+  api(method, path, body?) authenticated K1-NG API call after login(), path under /api/v1 (e.g. api('GET', '/users'))
+                           → {{status, ok, headers, body}}; never use page.request directly (no token → 401)
   log(...)                 console line
   CFG.url                  environment base URL (no trailing slash); main routes: {', '.join(DEFAULT_ROUTES)}
 
+{await self.api_block()}
 Rules: Angular SPA — NEVER use 'networkidle'; use open(route) then wait for the specific element.
 Group steps by ticket (comment the ticket key above each group). Prioritise tickets whose code is
 merged but not yet validated (code_state != 'none', validation missing).
@@ -392,6 +526,32 @@ Keep it under 200 lines. Read-only checks unless a ticket is about creating data
         return data
 
     # ------------------------------------------------------------------
+    async def api_catalog(self) -> str:
+        """The real K1-NG API routes (METHOD /path, under /api/v1) from the repo's generated openapi.json on the deployed
+        branch, so generated tests call routes that exist instead of guessing. Cached 30 min; '' when unavailable."""
+        from app.services.nextgen_hub_service import _git
+        hit = getattr(self, "_api_cat", None)
+        if hit and (datetime.now(timezone.utc) - hit[0]).total_seconds() < 1800:
+            return hit[1]
+        text = ""
+        try:
+            cfg = await self.hub.get_config(reveal=True)
+            repo = self.hub._repo_dir(cfg)
+            ref = f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
+            raw = await asyncio.to_thread(_git, repo, "show", f"{ref}:platform/apps/api/openapi.json", timeout=60)
+            paths = json.loads(raw).get("paths") or {}
+            text = "\n".join(f"{m.upper()} {pth}" for pth, ops in paths.items() for m in ops
+                             if m in ("get", "post", "put", "patch", "delete"))
+        except Exception as exc:
+            logger.warning("API catalog unavailable: %s", exc)
+        self._api_cat = (datetime.now(timezone.utc), text)
+        return text
+
+    async def api_block(self) -> str:
+        cat = await self.api_catalog()
+        return (f"\nREAL API ROUTES of this build (from the repo's openapi.json; api() paths are relative to /api/v1). "
+                f"Call ONLY these — never guess a path:\n{cat}\n") if cat else ""
+
     async def lab_script(self, issue_key: str, provider: str = "claude") -> dict:
         d = await self.hub.issue_detail(issue_key)
         ux = self.hub.ux_context(d["key"])
@@ -401,13 +561,15 @@ Keep it under 200 lines. Read-only checks unless a ticket is about creating data
 
 TICKET {d['key']} ({d['type']}): {d['summary']}
 {d['description'][:6000]}
-{ux_block}
+{ux_block}{await self.api_block()}
 The body runs inside an async function. Available (do not import anything, do not launch a browser):
   page, context            Playwright page/context, already open
   login()                  signs in with the QA account (call it first)
   open(route)              navigate to CFG.url + route and wait until the page has rendered
   step(name, async fn)     a named, timed, screenshotted step — throws on failure, so wrap optional checks in try/catch
   expect.visible(selector), expect.text(words), expect.ok(condition, message)
+  api(method, path, body?) authenticated K1-NG API call after login(), path under /api/v1 (e.g. api('GET', '/users'))
+                           → {{status, ok, headers, body}}; never use page.request directly (no token → 401)
   log(...)                 console line
   CFG.url                  environment base URL (no trailing slash); main routes: {', '.join(DEFAULT_ROUTES)}
 
@@ -468,6 +630,15 @@ data named 'QA-HUB <timestamp>' and clean it up in a final step. Keep it under 1
                 code = d.get("code_state") or (d.get("row") or {}).get("code_state")
                 if code:
                     ticket += f"Code state of the ticket: {code} (is the change deployed on the environment?)\n"
+                if (d.get("type") or "").lower() == "bug":
+                    from app.services.nextgen_epic_qa_service import get_nextgen_epic_qa_service
+                    rc = await get_nextgen_epic_qa_service().repro_context(d["key"])
+                    fx = rc["fix"]
+                    ticket += (f"\nFIX OF THIS BUG — state: {fx['state']} (build on the environment {(fx['deployed_sha'] or '?')[:9]}):\n"
+                               + "\n".join(f"- {c['short']} {c['subject']} | merged: {c['on_deploy_branch']} | deployed: {c['deployed']}"
+                                           for c in fx["commits"]) + "\n"
+                               + "".join(f"[comment {c['n']}] {c['text'][:800]}\n" for c in rc["ticket"]["comments"][-5:])
+                               + f"FIX DIFF (excerpt):\n{fx['diff'][:6000]}\n")
             except Exception as exc:  # the explanation is still useful without the ticket
                 ticket = f"\n(ticket {run['issue_key']} could not be read: {exc})\n"
 
@@ -488,6 +659,9 @@ ACCESSIBILITY OUTLINE OF THE PAGE AT FAILURE (what the user could actually see/c
 
 FAILED API CALLS (status method path):
 {chr(10).join(sorted(set(res.get('failedRequests') or []))[:60]) or '(none)'}
+
+API CALLS THE SCRIPT MADE VIA api() (step · method path → status · request · response), last 25:
+{chr(10).join(f"[{c.get('step') or '-'}] {c.get('m')} {c.get('p')} -> {c.get('s')}{' (BLOCKED, never sent)' if c.get('blocked') else ''} · req {c.get('req') or '-'} · res {(c.get('res') or '')[:600]}" for c in (res.get('apiCalls') or [])[-25:]) or '(none recorded)'}
 
 BROWSER CONSOLE ERRORS:
 {chr(10).join(sorted(set(res.get('console') or []))[:40]) or '(none)'}

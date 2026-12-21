@@ -182,6 +182,37 @@ async def advisor_test_code(body: dict):
         (body.get("provider") or "claude").lower()), "Test code generation")
 
 
+@router.post("/ai/advisor-batches")
+async def advisor_batch_create(body: dict):
+    """Generate the code of all the Advisor's automation tests; with run=true also run their Lab versions on the env."""
+    return await _guard(get_nextgen_ai_service().create_batch(
+        body.get("tests") or [], (body.get("issue_key") or "").strip().upper() or None, body.get("domain") or None,
+        (body.get("provider") or "claude").lower(), bool(body.get("run")), body.get("allow_writes", True) is not False,
+        body.get("analysis") or ""), "Generate tests")
+
+
+@router.get("/ai/advisor-batches")
+async def advisor_batches():
+    return {"batches": await get_nextgen_ai_service().list_batches()}
+
+
+@router.get("/ai/advisor-batches/{bid}")
+async def advisor_batch(bid: int):
+    return await _guard(get_nextgen_ai_service().get_batch(bid), "Generated tests")
+
+
+@router.post("/ai/advisor-batches/{bid}/run")
+async def advisor_batch_run(bid: int, body: Optional[dict] = None):
+    body = body or {}
+    return await _guard(get_nextgen_ai_service().run_batch(
+        bid, body.get("allow_writes"), body.get("only")), "Run generated tests")
+
+
+@router.delete("/ai/advisor-batches/{bid}")
+async def advisor_batch_delete(bid: int):
+    return await get_nextgen_ai_service().delete_batch(bid)
+
+
 # ── Ticket status after a Lab run: Jira status + transitions, and the status change (explicit user action) ──
 
 @router.get("/jira/issue/{key}/status")
@@ -367,6 +398,77 @@ async def lab_explain(run_id: int, body: Optional[dict] = None):
                         "Failure explanation")
 
 
+@router.post("/lab/runs/{run_id}/bug")
+async def lab_file_bug(run_id: int, body: dict):
+    """File a K1NG Bug for a failed Lab run — only from an explicit click (the UI shows the draft and confirms first).
+    Links it (Relates) to the tested ticket, takes the ticket's fix versions, attaches the failure screenshot and
+    remembers the bug key on the run so it is not filed twice."""
+    from datetime import datetime, timezone
+    from app.config import get_settings
+    from app.services.env_validation_service import _plain_adf
+    from app.jira.client import get_jira_client
+    lab = get_nextgen_lab_service()
+    run = await lab.get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    base = get_settings().jira_base_url
+    filed = (run.get("result") or {}).get("bug_filed")
+    if filed and not body.get("again"):
+        return {**filed, "already_filed": True}
+    summary = (body.get("summary") or "").strip()
+    if not summary:
+        raise HTTPException(status_code=400, detail="The bug needs a summary")
+
+    async def go():
+        jira = get_jira_client()
+        ticket = (run.get("issue_key") or "").upper()
+        versions = []
+        if ticket:
+            try:
+                t = await jira.get(f"/issue/{ticket}", {"fields": "fixVersions"})
+                versions = [v["name"] for v in (t.get("fields") or {}).get("fixVersions") or []]
+            except Exception as exc:
+                logger.warning("lab bug: could not read %s fix versions: %s", ticket, exc)
+        fields = {"project": {"key": "K1NG"}, "summary": summary[:250], "issuetype": {"name": "Bug"},
+                  "description": _plain_adf((body.get("description") or "").strip() or summary)}
+        if versions:
+            fields["fixVersions"] = [{"name": v} for v in versions]
+        if body.get("priority"):
+            fields["priority"] = {"name": body["priority"]}
+        try:
+            created = await jira.post("/issue", {"fields": fields})
+        except Exception as exc:
+            logger.warning("lab bug: create with versions/priority failed (%s) — retrying minimal", exc)
+            fields.pop("fixVersions", None)
+            fields.pop("priority", None)
+            created = await jira.post("/issue", {"fields": fields})
+        key = created.get("key")
+        if not key:
+            raise ValueError("Jira did not return a key for the new bug")
+        notes = []
+        if ticket and body.get("link", True):
+            try:
+                await jira.post("/issueLink", {"type": {"name": "Relates"}, "inwardIssue": {"key": key},
+                                               "outwardIssue": {"key": ticket}})
+            except Exception as exc:
+                notes.append(f"not linked to {ticket}: {exc}")
+        steps = (run.get("result") or {}).get("steps") or []
+        failed = next((s for s in reversed(steps) if not s.get("ok") and s.get("shot")), None)
+        if failed and body.get("attach_screenshot", True):
+            p = lab.screenshot_path(run_id, failed["shot"])
+            if p.exists():
+                try:
+                    await jira.upload_attachment(key, f"lab-run{run_id}-{failed['shot']}.png", "image/png", p.read_bytes())
+                except Exception as exc:
+                    notes.append(f"screenshot not attached: {exc}")
+        out = {"key": key, "url": f"{base}/browse/{key}", "summary": summary[:250], "linked_to": ticket or None,
+               "fix_versions": fields.get("fixVersions") and versions or [], "at": datetime.now(timezone.utc).isoformat()}
+        await lab.save_result_field(run_id, "bug_filed", out)
+        logger.info("lab bug: %s filed from run #%s (ticket %s)", key, run_id, ticket or '-')
+        return {**out, "notes": notes, "already_filed": False}
+    return await _guard(go(), "File bug")
+
+
 @router.get("/lab/runs/{run_id}/shot/{n}")
 async def lab_shot(run_id: int, n: int):
     p = get_nextgen_lab_service().screenshot_path(run_id, n)
@@ -419,3 +521,102 @@ async def tests_plan_area(area: str):
     import asyncio
     result = await asyncio.to_thread(_tests_svc.get_plan_area, area.upper())
     return result
+
+
+# ---------------------------------------------------------------- Epic QA: one epic from ready-for-test to Done
+def _epicqa():
+    from app.services.nextgen_epic_qa_service import get_nextgen_epic_qa_service
+    return get_nextgen_epic_qa_service()
+
+
+@router.get("/epic-qa/scope/{epic_key}")
+async def epic_qa_scope(epic_key: str):
+    return await _guard(_epicqa().scope(epic_key), "Epic scope")
+
+
+@router.get("/epic-qa/repro/{key}")
+async def epic_qa_repro(key: str):
+    """A bug's reproduction context: ticket, comments, attachments, status history, fix commits and their deployment."""
+    async def go():
+        svc = _epicqa()
+        return svc.repro_public(await svc.repro_context(key))
+    return await _guard(go(), "Bug reproduction context")
+
+
+@router.get("/epic-qa/plans")
+async def epic_qa_plans(epic: Optional[str] = None):
+    return {"plans": await _epicqa().list_plans(epic)}
+
+
+@router.post("/epic-qa/plans")
+async def epic_qa_create(body: dict):
+    return await _guard(_epicqa().create_plan(
+        body.get("epic_key") or "", body.get("provider") or "claude", body.get("keys") or [],
+        body.get("code_files") or [], bool(body.get("run", True)), bool(body.get("allow_writes", False))), "Epic QA plan")
+
+
+@router.get("/epic-qa/plans/{pid}")
+async def epic_qa_get(pid: int):
+    return await _guard(_epicqa().get_plan(pid), "Epic QA plan")
+
+
+@router.post("/epic-qa/plans/{pid}/run")
+async def epic_qa_run(pid: int, body: Optional[dict] = None):
+    b = body or {}
+    return await _guard(_epicqa().run_plan(pid, b.get("only"), b.get("allow_writes")), "Epic QA run")
+
+
+@router.post("/epic-qa/plans/{pid}/items/{i}/regenerate")
+async def epic_qa_regen(pid: int, i: int):
+    return await _guard(_epicqa().regenerate(pid, i), "Epic QA regenerate")
+
+
+@router.delete("/epic-qa/plans/{pid}")
+async def epic_qa_delete(pid: int):
+    return await _epicqa().delete_plan(pid)
+
+
+# K1NG workflow order. A target with no direct transition is reached by walking forward along it (never via Deleted).
+K1NG_LADDER = ["manifest", "next in line", "briefing", "route plan", "under construction", "inspection",
+               "customs", "cleared", "done"]
+
+
+@router.post("/jira/issue/{key}/move-to")
+async def jira_issue_move_to(key: str, body: dict):
+    """Move a ticket to a status that may be several workflow steps away (e.g. Inspection → Customs → Cleared → Done).
+    Only from an explicit, confirmed click in the hub. The comment is added once, on the last step."""
+    from app.jira.client import get_jira_client
+    from app.services.version_validation_service import get_version_validation_service
+    key = key.strip().upper()
+    target = (body.get("target") or "").strip().lower()
+    if target not in K1NG_LADDER:
+        raise HTTPException(status_code=400, detail=f"Unknown target status '{target}'")
+    jira = get_jira_client()
+    vv = get_version_validation_service()
+
+    async def go():
+        path = []
+        for _ in range(8):
+            cur = ((await jira.get(f"/issue/{key}", {"fields": "status"})).get("fields") or {}).get("status", {}).get("name", "")
+            if cur.strip().lower() == target:
+                break
+            trans = await jira.get_transitions(key)
+            name = lambda t: (t.get("to_status") or t.get("name") or "").strip().lower()
+            direct = next((t for t in trans if name(t) == target), None)
+            if direct:
+                step = direct
+            else:
+                here = K1NG_LADDER.index(cur.strip().lower()) if cur.strip().lower() in K1NG_LADDER else -1
+                ahead = [t for t in trans if name(t) in K1NG_LADDER and here < K1NG_LADDER.index(name(t)) < K1NG_LADDER.index(target)]
+                if not ahead:
+                    raise ValueError(f"{key}: no way forward from '{cur}' towards '{target}' "
+                                     f"(Jira offers: {', '.join(sorted({name(t) for t in trans}))}). Moved so far: {' → '.join(path) or 'nothing'}")
+                step = max(ahead, key=lambda t: K1NG_LADDER.index(name(t)))
+            last = name(step) == target
+            res = await vv.transition_issue(key, str(step["id"]), (body.get("comment") or "") if last else "")
+            path.append(res["status"])
+        else:
+            raise ValueError(f"{key}: gave up after 8 steps ({' → '.join(path)})")
+        logger.info("move-to: %s → %s via %s", key, target, path)
+        return {"key": key, "status": path[-1] if path else target, "path": path}
+    return await _guard(go(), "Jira move")
