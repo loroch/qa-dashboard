@@ -11,6 +11,8 @@
                 Plans are kept (last 20). Bugs and Slack posts are made from the UI, only after a confirm.
 """
 import asyncio
+
+import httpx
 import logging
 import re
 from datetime import datetime, timezone
@@ -18,13 +20,16 @@ from typing import Optional
 
 from app.config import get_settings
 from app.jira.client import get_jira_client
+from app.services.nextgen_debugger_skill import prompt_block as debugger_skill_block
 
 logger = logging.getLogger(__name__)
 
 PLANS_KEY = "nextgen_epic_qa_plans"
 UI_DIR = "platform/tools/e2e/ui/specs/"
 API_DIR = "platform/tools/e2e/api/suites/"
-TEST_RE = re.compile(r"(\.spec\.(ts|mjs|js)$|\.test\.(ts|mjs|js)$|\.contract\.ts$|/tests?/test_[^/]*\.py$|/tools/e2e/.+\.mjs$)")
+TEST_RE = re.compile(r"(\.spec\.(ts|mjs|js)$|\.test\.(ts|mjs|js)$|\.contract\.ts$|\.verify\.ts$|/tests?/test_[^/]*\.py$|/tools/e2e/.+\.mjs$)")
+API_TEST_DIR = "platform/apps/api/src/"
+DEV_TESTS_BUDGET = 36000     # characters of developer test code given to the generator
 MAX_CODE_PORTS = 12          # repo e2e files ported per plan (the rest are listed)
 
 
@@ -48,6 +53,8 @@ def _level(path: str) -> str:
         return "api-e2e"
     if path.endswith(".contract.ts"):
         return "contract"
+    if path.endswith(".verify.ts"):
+        return "api-verify"
     if path.endswith(".py"):
         return "python"
     return "unit"
@@ -79,6 +86,52 @@ class NextGenEpicQaService:
     def ai(self):
         from app.services.nextgen_ai_service import get_nextgen_ai_service
         return get_nextgen_ai_service()
+
+    # ------------------------------------------------------------------ which code the tests are built from
+    async def code_ref(self, fetch: bool = False) -> dict:
+        """The code the tests must match: the exact build running on k1-ng-dev (its git SHA from /api/v1/version) when the
+        clone has it, else the deploy branch. fetch=True first updates the clone from GitLab."""
+        from app.services.nextgen_hub_service import _git
+        cfg = await self.hub.get_config(reveal=True)
+        repo = self.hub._repo_dir(cfg)
+        dev = f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
+        fetched, fetch_error = None, None
+        if fetch and (repo / ".git").exists():
+            try:
+                await asyncio.to_thread(_git, repo, "fetch", "--quiet", "--prune", "origin",
+                                        token=cfg["repo"].get("token") or "", timeout=240)
+                fetched = _now()
+            except Exception as exc:
+                fetch_error = str(exc)[:200]
+                logger.warning("Epic QA: repo fetch failed: %s", exc)
+        sha = None
+        try:     # live: the build can change between hub refreshes
+            async with httpx.AsyncClient(timeout=15, verify=False) as c:
+                r = await c.get((cfg["env"].get("url") or "").rstrip("/") + "/api/v1/version")
+                if r.status_code == 200:
+                    sha = (r.json() or {}).get("gitSha")
+        except Exception:
+            pass
+        if not sha:
+            snap = await self.hub.snapshot() or {}
+            sha = ((snap.get("env") or {}).get("version") or {}).get("gitSha")
+
+        def resolve():
+            info = {"ref": dev, "label": dev, "deployed_sha": sha, "on_build": False, "dev_head": "",
+                    "fetched_at": fetched, "fetch_error": fetch_error}
+            try:
+                info["dev_head"] = _git(repo, "log", "-1", "--format=%h %ad", "--date=short", dev, timeout=20).strip()
+            except Exception:
+                pass
+            if sha:
+                try:
+                    _git(repo, "cat-file", "-e", f"{sha}^{{commit}}", timeout=20)
+                    when = _git(repo, "log", "-1", "--format=%ad", "--date=short", sha, timeout=20).strip()
+                    info.update(ref=sha, label=f"build {sha[:9]} on k1-ng-dev ({when})", on_build=True)
+                except Exception:
+                    info["label"] = f"{dev} (build {sha[:9]} on k1-ng-dev is not in the clone; fetch failed?)"
+            return info
+        return await asyncio.to_thread(resolve)
 
     # ------------------------------------------------------------------ scope
     async def scope(self, epic_key: str) -> dict:
@@ -136,9 +189,65 @@ class NextGenEpicQaService:
                        "bugs": len(bugs), "bugs_ready": sum(1 for r in bugs if r["stage"] == "ready"),
                        "bugs_dev": sum(1 for r in bugs if r["stage"] == "dev"),
                        "bugs_closed": sum(1 for r in bugs if r["stage"] in ("closed", "qa_passed"))},
-            "code_tests": code["files"], "repo_available": code["available"], "repo_ref": code["ref"],
+            "code_tests": code["files"], "repo_available": code["available"], "repo_ref": code["label"],
             "jira_base": base,
         }
+
+    async def dev_tests_block(self, key: str, text: str = "", ref: Optional[str] = None) -> str:
+        """The developer's own tests, which pass in CI on this build: the generator copies their routes, selectors,
+        payload shapes and steps instead of guessing (L-023…L-026).
+          1. tests tied to the ticket: test files of the commits that name it, and e2e files that name it;
+          2. API verify / HTTP tests of the resources the ticket talks about (saved views, organisations, tours…)."""
+        from app.services.nextgen_hub_service import _git
+        try:
+            cfg = await self.hub.get_config(reveal=True)
+            repo = self.hub._repo_dir(cfg)
+            ref = ref or (await self.code_ref())["ref"]
+            tied = [f["path"] for f in (await self._code_tests([key]))["files"]]
+        except Exception as exc:
+            logger.warning("dev tests for %s unavailable: %s", key, exc)
+            return ""
+
+        def pick():
+            words = {w.rstrip("s") for w in re.findall(r"[a-z]{4,}", re.sub(r"[_\-]", " ", (text or "").lower()))}
+            try:
+                api_tests = [p for p in _git(repo, "ls-tree", "-r", "--name-only", ref, "--", API_TEST_DIR, timeout=60).splitlines()
+                             if p.endswith((".verify.ts", ".http.spec.ts"))]
+            except Exception:
+                api_tests = []
+            scored = []
+            for p in api_tests:
+                toks = {t.rstrip("s") for t in re.split(r"[-./]", p.rsplit("/", 1)[-1].lower()) if len(t) >= 4}
+                toks -= {"http", "verify", "spec"}
+                hit = len(toks & words)
+                if hit:
+                    scored.append((-hit, p))
+            resource = [p for _, p in sorted(scored)[:4]]
+            order = lambda p: (0 if "/tools/e2e/" in p else 1 if p.endswith((".verify.ts", ".http.spec.ts")) else 2, p)
+            files = sorted(dict.fromkeys(tied), key=order) + [p for p in resource if p not in tied]
+            out, size = [], 0
+            for p in files:
+                if size >= DEV_TESTS_BUDGET:
+                    out.append(f"(more developer tests not shown: {p} …)")
+                    break
+                try:
+                    body = _git(repo, "show", f"{ref}:{p}", timeout=30)
+                except Exception:
+                    continue
+                room = min(12000, DEV_TESTS_BUDGET - size)
+                why = "tied to the ticket" if p in tied else "API tests of a resource the ticket uses"
+                out.append(f"--- {p} ({why}){' — first ' + str(room) + ' chars' if len(body) > room else ''}\n{body[:room]}")
+                size += min(len(body), room)
+            return out
+
+        parts = await asyncio.to_thread(pick)
+        if not parts:
+            return ""
+        return ("\nDEVELOPER TESTS (they pass in CI on this build — COPY from them: the page URLs, the selectors and accessible "
+                "names (e.g. getByRole('alert'), button names, combobox labels), the request payload shapes (e.g. "
+                "layout.scaling is an array with one entry per cell) and the setup they use (e.g. create organisations UNDER "
+                "the existing root: a root organisation cannot be created). Reproduce what they assert, on the real "
+                "environment, through the harness API):\n" + "\n\n".join(parts) + "\n")
 
     async def _code_tests(self, keys: list[str]) -> dict:
         """Repo tests that belong to these tickets: test files in commits naming the ticket (also by its old KNG key)
@@ -146,9 +255,10 @@ class NextGenEpicQaService:
         from app.services.nextgen_hub_service import KEYMAP_KEY, _git
         cfg = await self.hub.get_config(reveal=True)
         repo = self.hub._repo_dir(cfg)
-        ref = f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
+        cr = await self.code_ref()
+        ref = cr["ref"]
         if not (repo / ".git").exists() or not keys:
-            return {"available": False, "ref": ref, "by_key": {}, "files": []}
+            return {"available": False, "ref": ref, "label": cr["label"], "by_key": {}, "files": []}
         keymap = await self.hub._get_setting(KEYMAP_KEY) or {}
         old_of: dict[str, list[str]] = {}
         for old, new in keymap.items():
@@ -196,16 +306,17 @@ class NextGenEpicQaService:
                 e["keys"].append(k)
         order = {"ui-e2e": 0, "api-e2e": 1, "contract": 2, "unit": 3, "python": 4}
         flist = sorted(files.values(), key=lambda e: (order.get(e["level"], 9), e["path"]))
-        return {"available": True, "ref": ref, "files": flist,
+        return {"available": True, "ref": ref, "label": cr["label"], "files": flist,
                 "by_key": {k: sorted(v) for k, v in by_key.items()}}
 
     # ------------------------------------------------------------------ porting a repo test to the Lab
-    async def port_code_test(self, path: str, keys: list[str], provider: str, allow_writes: bool = False) -> dict:
+    async def port_code_test(self, path: str, keys: list[str], provider: str, allow_writes: bool = False,
+                             ref: Optional[str] = None) -> dict:
         from app.services.nextgen_hub_service import _git
-        from app.services.nextgen_ai_service import _LAB_BODY_HELP, _claude, _grok
+        from app.services.nextgen_ai_service import DEEP_EFFORT, _LAB_BODY_HELP, _claude, _grok
         cfg = await self.hub.get_config(reveal=True)
         repo = self.hub._repo_dir(cfg)
-        ref = f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
+        ref = ref or (await self.code_ref())["ref"]
         text = await asyncio.to_thread(_git, repo, "show", f"{ref}:{path}", timeout=60)
         prompt = f"""This is an automated test from the K1-NG monorepo ({path}, branch {ref}). It was written for a private
 local test stack (seeded database, fixtures, page objects). Port it so it runs against the shared K1-NG dev environment
@@ -220,10 +331,11 @@ Rules for the port — ADAPT, do not give up:
 - Only skip a test that really needs what a shared environment cannot give: fault injection on the server, a fake clock,
   a mock VMS, a 10k-camera estate, flags it pins itself. List each skipped test with the reason.
 - Tickets this test belongs to: {', '.join(keys)}.
-{await self.ai.api_block()}
-
+- Keep the script compact (shared helpers at the top, no repeated boilerplate); stay under ~350 lines.
+{await self.ai.api_block(ref)}
+{debugger_skill_block()}
 REPO TEST
-{text[:16000]}"""
+{text[:80000]}{chr(10) + "(FILE TRUNCATED at 80000 chars: list the tests you did not see in skipped)" if len(text) > 80000 else ""}"""
         schema = {"type": "object", "properties": {
             "script": {"type": "string"}, "explanation": {"type": "string"},
             "ported": {"type": "array", "items": {"type": "string"}},
@@ -239,7 +351,15 @@ REPO TEST
             if not str(data["script"]).strip() and not data["skipped"]:
                 raise RuntimeError("Grok returned no script")
         else:
-            data = await _claude(prompt, schema, max_tokens=12000)
+            try:
+                data = await _claude(prompt, schema, max_tokens=64000, effort=DEEP_EFFORT)
+            except RuntimeError as exc:
+                if "max_tokens" not in str(exc):
+                    raise
+                # a very big file: port the most important tests compactly, list the rest as skipped
+                data = await _claude(prompt + "\n\nYOUR PREVIOUS ANSWER WAS TOO LONG AND CUT OFF. Port at most the 8 most important "
+                                     "tests, as compactly as possible (under 250 lines); list every other test in 'skipped' with "
+                                     "the reason 'not ported: file too large for one run, split it'.", schema, max_tokens=64000, effort=DEEP_EFFORT)
         return data
 
     # ------------------------------------------------------------------ bug reproduction (the k1-core debugger method)
@@ -280,8 +400,7 @@ REPO TEST
         cfg = await self.hub.get_config(reveal=True)
         repo = self.hub._repo_dir(cfg)
         ref = f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
-        snap = await self.hub.snapshot() or {}
-        deployed_sha = ((snap.get("env") or {}).get("version") or {}).get("gitSha")
+        deployed_sha = (await self.code_ref())["deployed_sha"]
         web = re.sub(r"(https?://)[^@/]+@", r"\1", (cfg["repo"].get("url") or "")).removesuffix(".git")
         keymap = await self.hub._get_setting(KEYMAP_KEY) or {}
         names = [key] + [old for old, new in keymap.items() if new == key]
@@ -385,7 +504,7 @@ REPO TEST
         """Debugger method on a bug: reproduce the reported steps first, find the root cause from the fix, then a test
         that replays the ORIGINAL reproduction and fails, with the observed values, if the bug is still there."""
         import base64
-        from app.services.nextgen_ai_service import _claude, _grok
+        from app.services.nextgen_ai_service import _claude_script, _grok
         ctx = await self.repro_context(key, with_images=(provider != "grok"))
         t, fix = ctx["ticket"], ctx["fix"]
         ux = self.hub.ux_context(t["key"])
@@ -415,17 +534,23 @@ DEVELOPER TESTS ADDED WITH THE FIX: {', '.join(fix['dev_tests']) or '(none)'}
 FIX DIFF (defines the intended behaviour after the fix — use its real routes, field names, messages and limits):
 {fix['diff'][:18000] or '(no diff available)'}
 {await self.ai.api_block()}
-METHOD — do all of these:
+{await self.dev_tests_block(t['key'], f"{t['summary']} {t['description'] or ''} {' '.join(fix['dev_tests'])}")}
+{debugger_skill_block()}
+METHOD — do all of these (the skill above in short; its lessons apply):
 1. repro_steps: the exact steps, inputs and preconditions that triggered the bug, each citing its source
    (description / comment N / attachment / fix diff). Prefer the reporter's steps; complete them from the diff.
 2. Root cause: from the diff, what was wrong and where (file), and at which layer the fix lives (ui / api / both).
 3. Script (Lab harness BODY, no imports, no browser launch): page, context, login(), open(route), step(name, fn),
-   expect.visible/text/ok, api(method, path, body?) → {{status, ok, headers, body}}, log(), CFG.url.
+   expect.visible/text/ok, api(method, path, body?) → {{status, ok, headers, body}}, whoami() → {{userId, tenantId, email}}, log(), CFG.url.
+   - The FIRST line must be: await step('Sign in', () => login());
    - Replay the ORIGINAL reproduction steps, at the layer the fix changed (api() for a server fix, the real UI
      for a web fix, both when the user-visible behaviour matters). Name steps 'Repro 1: …', 'Repro 2: …'.
    - The last step is 'Verify fix: <expected behaviour>'. Every expect.ok message MUST start with
      'BUG STILL REPRODUCES:' and include the ACTUAL value observed (status code, body field, text on screen),
      e.g. expect.ok(r.status >= 400, `BUG STILL REPRODUCES: 1-step tour saved, got ${{r.status}} ${{JSON.stringify(r.body).slice(0,200)}}`).
+   - Only the bug itself may say 'BUG STILL REPRODUCES'. When the environment lacks data the repro needs (no PTZ camera,
+     no preset…) throw 'SETUP: <what is missing>'. When api() returns blocked:true / status 418 (read-only run) throw
+     'BLOCKED: <the write that was needed>'. Never report those as the bug.
    - log() the key observed values so the run log is evidence.
    - Angular SPA with open SSE streams: never wait for 'networkidle'; prefer getByRole/getByText/getByLabel.
    - Data you create is named 'QA-HUB <timestamp>' and deleted in a final 'Cleanup' step (try/finally).
@@ -458,7 +583,7 @@ METHOD — do all of these:
                 content.append({"type": "image", "source": {"type": "base64", "media_type": im["mime"],
                                                             "data": base64.b64encode(im["data"]).decode()}})
             content.append({"type": "text", "text": prompt})
-            data = await _claude(content if len(content) > 1 else prompt, schema, max_tokens=12000)
+            data = await _claude_script(content if len(content) > 1 else prompt, schema)
         data["context"] = self.repro_public(ctx)
         return data
 
@@ -471,8 +596,14 @@ METHOD — do all of these:
                 for it in p["items"]:
                     if it.get("state") in ("queued", "generating"):
                         it["state"] = "error"; it["error"] = "Interrupted by a server restart"
+                    elif it.get("state") == "reviewing":      # the script exists: keep it, unreviewed
+                        it["state"] = "ready"
+                        it["review"] = {"changed": False, "findings": [], "error": "interrupted by a server restart"}
                     if it.get("run_state") in ("queued", "running"):
                         it["run_state"] = it["run_state"] if it.get("run_id") else None
+                    af = it.get("autofix")
+                    if af and af.get("state") in ("queued", "running"):
+                        af.update({"state": "error", "phase": "error", "error": "Interrupted by a server restart: start Auto-fix again"})
         return self._plans
 
     async def _save(self):
@@ -490,8 +621,9 @@ METHOD — do all of these:
         t.add_done_callback(self._bg.discard)
 
     async def create_plan(self, epic_key: str, provider: str, keys: list[str], code_files: list[str],
-                          run: bool, allow_writes: bool) -> dict:
+                          run: bool, allow_writes: bool, deep: bool = True) -> dict:
         provider = "grok" if provider == "grok" else "claude"
+        cr = await self.code_ref(fetch=True)          # tests are built from the code that actually runs on k1-ng-dev
         sc = await self.scope(epic_key)
         rows = {r["key"]: r for r in sc["work"] + sc["bugs"]}
         keys = [k.upper() for k in keys if k.upper() in rows]
@@ -517,7 +649,8 @@ METHOD — do all of these:
                        "run_id": None, "run_state": "queued" if run and it["state"] == "queued" else None})
         plans = await self._all()
         pid = max([p["id"] for p in plans], default=0) + 1
-        p = {"id": pid, "epic": sc["epic"], "provider": provider, "allow_writes": bool(allow_writes),
+        p = {"id": pid, "epic": sc["epic"], "provider": provider, "allow_writes": bool(allow_writes), "code_ref": cr,
+             "deep": bool(deep),
              "created_at": _now(), "finished_at": None, "items": items,
              "scope_counts": sc["counts"],
              "bugs_not_ready": [{k: b[k] for k in ("key", "summary", "status", "relation")} for b in sc["bugs"] if b["stage"] == "dev"],
@@ -529,17 +662,33 @@ METHOD — do all of these:
 
     async def run_plan(self, pid: int, only: Optional[list] = None, allow_writes: Optional[bool] = None) -> dict:
         p = await self._plan(pid)
-        if allow_writes is not None:
+        if allow_writes is not None and only is None:
             p["allow_writes"] = bool(allow_writes)
         n = 0
         for it in p["items"]:
             if (only is None or it["i"] in only) and it.get("script") and it.get("run_state") not in ("queued", "running"):
                 it["run_state"] = "queued"; it["run_id"] = None; n += 1
+                if only is not None and allow_writes is not None:     # a per-test choice, e.g. re-run one blocked test with writes
+                    it["allow_writes"] = bool(allow_writes)
         if not n:
             raise ValueError("Nothing to run: no test has a script yet")
         p["finished_at"] = None
         await self._save()
         self._spawn(self._go(pid, generate=False, run=True))
+        return p
+
+    async def set_item_writes(self, pid: int, i: int, allow_writes: Optional[bool]) -> dict:
+        """Mark one test to always run with writes allowed (True), always read-only (False), or follow the plan (None).
+        Every later run of it (Run all, Re-run failed, Run again) uses this."""
+        p = await self._plan(pid)
+        it = next((x for x in p["items"] if x["i"] == i), None)
+        if not it or it["kind"] == "repo_only":
+            raise ValueError("This item does not run on the environment")
+        if allow_writes is None:
+            it.pop("allow_writes", None)
+        else:
+            it["allow_writes"] = bool(allow_writes)
+        await self._save()
         return p
 
     async def regenerate(self, pid: int, i: int) -> dict:
@@ -578,13 +727,23 @@ METHOD — do all of these:
                             it["explanation"] = d.get("explanation") or ""
                             it["manual_checks"] = d.get("manual_checks") or []
                         else:
-                            d = await self.port_code_test(it["path"], it["keys"], p["provider"], bool(p.get("allow_writes")))
+                            d = await self.port_code_test(it["path"], it["keys"], p["provider"], bool(it.get("allow_writes", p.get("allow_writes"))),
+                                                          ref=(p.get("code_ref") or {}).get("ref"))
                             it["script"] = d.get("script") or ""
                             it["explanation"] = d.get("explanation") or ""
                             it["skipped"] = d.get("skipped") or []
                             it["ported"] = d.get("ported") or []
                         if not (it["script"] or "").strip():
                             raise RuntimeError("Nothing in this test can run on the shared environment" if it.get("skipped") else "No script returned")
+                        if p.get("deep", True):          # deep mode: review the script against the evidence first
+                            it["state"] = "reviewing"; await self._save()
+                            try:
+                                rv = await self._review_script(p, it)
+                                if rv.get("changed") and (rv.get("script") or "").strip():
+                                    it["script"] = rv["script"]
+                                it["review"] = {"changed": bool(rv.get("changed")), "findings": (rv.get("findings") or [])[:15], "at": _now()}
+                            except Exception as exc:     # the unreviewed script still runs
+                                it["review"] = {"changed": False, "findings": [], "error": str(exc)[:300], "at": _now()}
                         it["state"] = "ready"
                     except Exception as exc:
                         it["state"] = "error"; it["error"] = str(exc)[:500]
@@ -594,37 +753,283 @@ METHOD — do all of these:
             if run and it.get("run_state") == "queued":
                 if not it.get("script"):
                     it["run_state"] = None; await self._save(); return
-                async with sem_run:
-                    try:
-                        cfg = await self.hub.get_config(reveal=True)
-                        label = "Generated" if it["kind"] == "generated" else "From code"
-                        r = await lab.create_run(f"Epic QA #{pid} · {label} · {it['title'][:120]}", it["script"], cfg,
-                                                 issue_key=it["keys"][0] if it["keys"] else p["epic"]["key"], kind="epicqa",
-                                                 allow_writes=None if p.get("allow_writes") else False)
-                        it["run_id"] = r["id"]; it["run_state"] = "running"; await self._save()
-                        for _ in range(400):           # up to ~20 min per test
-                            await asyncio.sleep(3)
-                            rr = await lab.get_run(r["id"])
-                            if rr and rr["status"] not in ("pending", "running"):
-                                it["run_state"] = rr["status"]
-                                res = rr.get("result") or {}
-                                steps = res.get("steps") or []
-                                it["steps"] = len(steps); it["steps_ok"] = sum(1 for s in steps if s.get("ok"))
-                                it["failed_steps"] = [{"name": s.get("name"), "error": (s.get("error") or "")[:300]}
-                                                      for s in steps if not s.get("ok")][:5]
-                                if res.get("error") and not it["failed_steps"]:
-                                    it["failed_steps"] = [{"name": "(run)", "error": str(res["error"])[:300]}]
-                                break
-                        else:
-                            it["run_state"] = "error"
-                    except Exception as exc:
-                        it["run_state"] = "error"; it["error"] = f"Run: {str(exc)[:300]}"
+                await self._run_item(pid, p, it)
+                # deep mode: a failure goes straight into the debugger loop, so the plan ends with verdicts
+                if p.get("deep", True) and it.get("run_state") in ("failed", "error") and it.get("script"):
+                    it["autofix"] = {"state": "queued", "max": 3, "attempts": [], "conclusion": None, "phase": "waiting",
+                                     "started_at": _now(), "start_run_id": it.get("run_id"), "original_script": it.get("script"),
+                                     "auto": True}
+                    await self._save()
+                    await self._autofix_one(pid, p, it)
+                elif p.get("deep", True) and it.get("run_state") == "passed":
+                    is_bug = it["kind"] == "generated" and (it.get("type") or "").lower() == "bug"
+                    it["autofix"] = {"state": "done", "max": 3, "attempts": [], "phase": "done", "started_at": _now(), "auto": True,
+                                     "conclusion": {"result": "NOT_REPRODUCED" if is_bug else "PASS",
+                                                    "reason": "The reproduction no longer reproduces on the build: the bug looks fixed."
+                                                    if is_bug else "Every check passed on the environment.",
+                                                    "evidence": [], "next_step": f"Move {it['keys'][0]} on in Jira." if it.get("keys") else "",
+                                                    "run_id": it.get("run_id"), "attempts": 0, "at": _now()}}
                     await self._save()
 
         # generation in parallel; runs strictly in item order
         await asyncio.gather(*(one(it) for it in p["items"]))
         p["finished_at"] = _now()
         await self._save()
+
+    async def _run_item(self, pid: int, p: dict, it: dict, note: str = ""):
+        """Run one item's script on the environment (one Lab run at a time: one QA account) and wait for the result."""
+        from app.services.nextgen_lab_service import get_nextgen_lab_service
+        lab = get_nextgen_lab_service()
+        async with self._run_lock:
+            try:
+                cfg = await self.hub.get_config(reveal=True)
+                label = "Generated" if it["kind"] == "generated" else "From code"
+                r = await lab.create_run(f"Epic QA #{pid} · {label}{note} · {it['title'][:120]}", it["script"], cfg,
+                                         issue_key=it["keys"][0] if it["keys"] else p["epic"]["key"], kind="epicqa",
+                                         allow_writes=None if it.get("allow_writes", p.get("allow_writes")) else False)
+                it["run_id"] = r["id"]; it["run_state"] = "running"; await self._save()
+                for _ in range(400):           # up to ~20 min per test
+                    await asyncio.sleep(3)
+                    rr = await lab.get_run(r["id"])
+                    if rr and rr["status"] not in ("pending", "running"):
+                        it["run_state"] = rr["status"]
+                        res = rr.get("result") or {}
+                        steps = res.get("steps") or []
+                        it["steps"] = len(steps); it["steps_ok"] = sum(1 for s in steps if s.get("ok"))
+                        it["failed_steps"] = [{"name": s.get("name"), "error": (s.get("error") or "")[:300]}
+                                              for s in steps if not s.get("ok")][:5]
+                        if res.get("error") and not it["failed_steps"]:
+                            it["failed_steps"] = [{"name": "(run)", "error": str(res["error"])[:300]}]
+                        break
+                else:
+                    it["run_state"] = "error"
+            except Exception as exc:
+                it["run_state"] = "error"; it["error"] = f"Run: {str(exc)[:300]}"
+            await self._save()
+
+    # ------------------------------------------------------------------ auto-fix & conclude (the debugger loop, in the hub)
+    async def autofix(self, pid: int, i: Optional[int] = None, max_attempts: int = 3) -> dict:
+        """Start the loop for one test (i) or for every failed test of the plan (i=None), one after the other."""
+        p = await self._plan(pid)
+        targets = [x for x in p["items"] if x["kind"] != "repo_only" and x.get("script")
+                   and (x["i"] == i if i is not None else x.get("run_state") in ("failed", "error"))]
+        if not targets:
+            raise ValueError("Nothing to fix: no failed test with a script" if i is None else "This test has no script yet")
+        busy = [x for x in targets if (x.get("autofix") or {}).get("state") == "running"
+                or x.get("run_state") in ("queued", "running") or x.get("state") == "generating"]
+        if busy:
+            raise ValueError(f"Busy: {busy[0]['title'][:60]}")
+        n = max(1, min(int(max_attempts or 3), 5))
+        for x in targets:
+            x["autofix"] = {"state": "queued", "max": n, "attempts": [], "conclusion": None, "phase": "waiting",
+                            "started_at": _now(), "start_run_id": x.get("run_id"), "original_script": x.get("script")}
+        await self._save()
+
+        async def loop_all():
+            for x in targets:
+                await self._autofix_one(pid, p, x)
+        self._spawn(loop_all())
+        return p
+
+    async def _autofix_one(self, pid: int, p: dict, it: dict):
+        from app.services.nextgen_lab_service import get_nextgen_lab_service
+        from app.services.nextgen_debugger_skill import propose
+        lab = get_nextgen_lab_service()
+        af = it["autofix"]
+        af["state"] = "running"
+        is_bug = it["kind"] == "generated" and (it.get("type") or "").lower() == "bug"
+
+        def conclude(result: str, reason: str, evidence=None, next_step: str = ""):
+            af["conclusion"] = {"result": result, "reason": reason, "evidence": evidence or [], "next_step": next_step,
+                                "run_id": it.get("run_id"), "attempts": len([a for a in af["attempts"] if a.get("change")]),
+                                "at": _now()}
+            af["state"] = "done"; af["phase"] = "done"
+
+        try:
+            if not it.get("run_id") or it.get("run_state") not in ("passed", "failed", "error"):
+                af["phase"] = "running the current script"; await self._save()
+                await self._run_item(pid, p, it, " · auto-fix")
+            fixes = 0
+            while True:
+                if it.get("run_state") == "passed":
+                    conclude("NOT_REPRODUCED" if is_bug else "PASS",
+                             (f"The reproduction no longer reproduces on the build: the bug looks fixed."
+                              if is_bug else "Every check passed on the environment.")
+                             + (f" It passed after {fixes} script fix(es) by the debugger." if fixes else ""),
+                             next_step=f"Move {it['keys'][0]} on in Jira." if it.get("keys") else "")
+                    break
+                rr = await lab.get_run(it["run_id"])
+                res = (rr or {}).get("result") or {}
+                blocked = res.get("blockedWrites") or []
+                if blocked and not it.get("allow_writes", p.get("allow_writes")):
+                    conclude("CANNOT_TEST", "The test needs to write data (create, change, delete) and this test runs read-only.",
+                             [f"blocked: {b}" for b in blocked[:5]], "Pin '✎ writes' on this test, then run Auto-fix again.")
+                    break
+                af["phase"] = f"analysing run #{it['run_id']} (attempt {fixes + 1} of {af['max']})"; await self._save()
+                d = await self._diagnose(p, it, rr, af["attempts"], is_bug, last_try=fixes >= af["max"])
+                att = {"n": len(af["attempts"]) + 1, "run_id": it["run_id"], "decision": d["decision"], "summary": d["summary"],
+                       "evidence": d["evidence"][:8], "root_cause": d["root_cause"], "confidence": d["confidence"],
+                       "change": "", "at": _now()}
+                les = d.get("lesson") or {}
+                if les.get("worth_learning"):
+                    rec = propose({**les, "source": f"{it['keys'][0] if it['keys'] else ''} auto-fix run #{it['run_id']}"},
+                                  run_id=it["run_id"], issue_key=it["keys"][0] if it["keys"] else None)
+                    att["lesson_id"] = rec and rec["id"]
+                af["attempts"].append(att)
+                if d["decision"] == "fix_script" and fixes < af["max"] and (d.get("fixed_script") or "").strip():
+                    fixes += 1
+                    att["change"] = d.get("change_summary") or "script corrected"
+                    it["script"] = d["fixed_script"]
+                    af["phase"] = f"running fix {fixes} of {af['max']}"; await self._save()
+                    await self._run_item(pid, p, it, f" · auto-fix {fixes}")
+                    continue
+                if d["decision"] == "product_failure":
+                    conclude("BUG_REPRODUCES" if is_bug else "FAIL", d["summary"], d["evidence"],
+                             "Open a bug / reopen the ticket with this evidence." if is_bug else "File a bug with this evidence.")
+                elif d["decision"] == "cannot_test":
+                    conclude("CANNOT_TEST", d.get("blocker") or d["summary"], d["evidence"],
+                             d.get("next_step") or "Check it by hand.")
+                else:
+                    conclude("INCONCLUSIVE", (d["summary"] + (f" Stopped after {fixes} fix attempt(s)." if fixes else "")),
+                             d["evidence"], d.get("next_step") or "Look at the evidence, or check it by hand.")
+                break
+        except Exception as exc:
+            logger.exception("auto-fix failed")
+            af["state"] = "error"; af["phase"] = "error"; af["error"] = str(exc)[:400]
+        await self._save()
+
+    async def _ticket_ctx(self, it: dict, is_bug: bool) -> tuple:
+        """(key, ticket text, fix text, words for finding developer tests) for the deep prompts."""
+        key = it["keys"][0] if it.get("keys") else ""
+        ticket, fix_txt, text = "", "", it.get("title", "")
+        if not key:
+            return key, ticket, fix_txt, text
+        try:
+            dd = await self.hub.issue_detail(key)
+            ticket = f"TICKET {dd['key']} ({dd['type']}, {dd.get('status', '')}): {dd['summary']}\n{(dd.get('description') or '')[:5000]}\n"
+            text = f"{dd['summary']} {(dd.get('description') or '')[:3000]}"
+            ux = self.hub.ux_context(dd["key"])
+            if ux:
+                ticket += f"\nUX REFERENCE (acceptance criteria):\n{ux[:5000]}\n"
+        except Exception as exc:
+            ticket = f"(ticket {key} could not be read: {exc})\n"
+        if is_bug:
+            try:
+                rc = await self.repro_context(key)
+                fx = rc["fix"]
+                fix_txt = (f"FIX STATE: {fx['state']} (build on the environment {(fx['deployed_sha'] or '?')[:9]})\n"
+                           + "\n".join(f"- {c['short']} {c['subject']} | merged {c['on_deploy_branch']} | deployed {c['deployed']}"
+                                       for c in fx["commits"]) + f"\nFIX DIFF (excerpt):\n{fx['diff'][:8000]}\n")
+                text += " " + " ".join(fx.get("dev_tests") or [])
+            except Exception as exc:
+                fix_txt = f"(fix context unavailable: {exc})\n"
+        return key, ticket, fix_txt, text
+
+    async def _review_script(self, p: dict, it: dict) -> dict:
+        """Deep mode, before the first run: check the new script against the evidence (contract, web routes,
+        developer tests, the skill's lessons) and correct every guess, so the first run already tests the right way."""
+        from app.services.nextgen_ai_service import _claude_script
+        is_bug = it["kind"] == "generated" and (it.get("type") or "").lower() == "bug"
+        key, ticket, fix_txt, text = await self._ticket_ctx(it, is_bug)
+        prompt = f"""You are the NextGen debugger reviewing a freshly written Playwright Lab script BEFORE its first run on k1-ng-dev.
+Most first-run failures are guesses: a page URL derived from an API path, a CSS class instead of the role/name the
+developer tests use, a payload shape, a field name (`id` vs `cameraId`), a setup rule (root organisation, membership
+before sharing), a missing whoami(), a cleanup order. Check EVERY route, selector, request body, response field and
+setup step of the script against the evidence below, and correct each one that the evidence contradicts or does not
+support. Keep the test's intent, its steps, the 'Verify fix' / acceptance checks and their strictness; never weaken
+or remove a check. If the script is already right, return it unchanged with changed=false.
+
+{ticket}
+{fix_txt}
+TEST: {it.get('title')} ({'bug reproduction' if is_bug else it['kind']} test) · this run {'MAY write' if it.get('allow_writes', p.get('allow_writes')) else 'is READ-ONLY (writes are blocked; a needed write must throw BLOCKED:)'}
+
+SCRIPT TO REVIEW:
+{(it.get('script') or '')[:30000]}
+{await self.ai.api_block()}
+{await self.dev_tests_block(key, text) if key else ''}
+{debugger_skill_block()}
+findings: one entry per problem found: what was wrong, what you changed, and the evidence (file / contract line / lesson id)."""
+        schema = {"type": "object", "properties": {
+            "script": {"type": "string"}, "changed": {"type": "boolean"},
+            "findings": {"type": "array", "items": {"type": "object", "properties": {
+                "issue": {"type": "string"}, "fix": {"type": "string"}, "source": {"type": "string"}},
+                "required": ["issue", "fix", "source"], "additionalProperties": False}}},
+            "required": ["script", "changed", "findings"], "additionalProperties": False}
+        return await _claude_script(prompt, schema)
+
+    async def _diagnose(self, p: dict, it: dict, run: dict, attempts: list, is_bug: bool, last_try: bool) -> dict:
+        """One debugger pass over a failed run: what failed and why, with the developer tests, the API contract, the
+        web routes, the skill and every earlier attempt. Returns a decision and, for a script fault, the corrected script."""
+        from app.services.nextgen_ai_service import LESSON_SCHEMA, _claude_script
+        res = (run or {}).get("result") or {}
+        steps = res.get("steps") or []
+        failed = next((s for s in steps if not s.get("ok")), {}) or {}
+        key, ticket, fix_txt, text = await self._ticket_ctx(it, is_bug)
+        calls ="\n".join(f"[{c.get('step') or '-'}] {c.get('m')} {c.get('p')} -> {c.get('s')}{' (BLOCKED)' if c.get('blocked') else ''}"
+                          f" · req {(c.get('req') or '-')[:300]} · res {(c.get('res') or '')[:500]}" for c in (res.get('apiCalls') or [])[-25:])
+        history = "\n".join(f"Attempt {a['n']} (run #{a['run_id']}): decided {a['decision']}: {a['summary']} | cause: {a['root_cause']}"
+                            f"{' | changed: ' + a['change'] if a.get('change') else ''}" for a in attempts) or "(none: this is the first look)"
+        prompt = f"""You are the NextGen debugger inside the QA Dashboard, closing the loop on ONE failing test without a human:
+diagnose the failed run, and either FIX THE SCRIPT so it checks the right thing correctly, or CONCLUDE.
+
+{ticket}
+{fix_txt}
+TEST: {it.get('title')} ({'bug reproduction' if is_bug else it['kind']} test)
+
+RUN #{run.get('id')} — status {run.get('status')}
+STEPS:
+{chr(10).join(f"  {'OK  ' if s.get('ok') else 'FAIL'} {s.get('name')} ({s.get('kind', '')}) {s.get('url', '')}" for s in steps) or '  (none)'}
+FAILED STEP: {failed.get('name', '(none — outside a step)')}
+ERROR: {(failed.get('detail') or failed.get('error') or res.get('error') or '(none)')[:2500]}
+PAGE AT FAILURE: {failed.get('url', '')}
+PAGES VISITED: {', '.join(x.get('url', '') for x in (res.get('pages') or [])[:30])}
+PAGE OUTLINE AT FAILURE (accessibility tree):
+{(failed.get('outline') or '(not captured)')[:6000]}
+API CALLS (step · method path -> status · request · response):
+{calls or '(none)'}
+BLOCKED WRITES: {', '.join((res.get('blockedWrites') or [])[:8]) or '(none)'}
+CONSOLE ERRORS: {'; '.join(sorted(set(res.get('console') or []))[:15]) or '(none)'}
+LOG (tail):
+{(run.get('log') or '')[-4000:]}
+
+CURRENT SCRIPT:
+{(it.get('script') or '')[:30000]}
+
+EARLIER ATTEMPTS IN THIS LOOP (never repeat a fix that already failed; change approach):
+{history}
+{await self.ai.api_block()}
+{await self.dev_tests_block(key, text) if key else ''}
+{debugger_skill_block()}
+DECIDE exactly one:
+- fix_script: the failure is the TEST's fault (wrong route, selector, payload, setup rule, field name, assumption,
+  timing, missing membership…). Return the FULL corrected script body in fixed_script. Keep: the first line
+  `await step('Sign in', () => login());`, the reproduction steps, the 'Verify fix' / acceptance checks and their
+  strictness. NEVER weaken, skip or delete a check to make it pass, never assert something else than the ticket.
+  Fix every problem you can see, not only the first. change_summary says what changed and why (with the evidence).
+- product_failure: the test reached the real check, its preconditions were met, the check is right (it matches the
+  developer tests / the fix / the acceptance criteria) and the PRODUCT answered wrong. For a bug this means the bug
+  still reproduces. Quote the observed vs expected values.
+- cannot_test: a precondition cannot be met on this environment with this account and the harness: a second account
+  with fewer rights, data that does not exist and cannot be created, the fix not deployed, an external system.
+  blocker says what is missing; next_step what a person should do.
+- inconclusive: the evidence is not enough to decide{', and THIS WAS THE LAST TRY: do not choose fix_script' if last_try else ''}.
+Choose fix_script only when you have a concrete correction grounded in the evidence (contract, developer tests,
+outline, API responses). Choose product_failure only with high confidence. lesson: a reusable rule when the failure
+was the test's / environment's fault and the skill's lessons do not already cover it."""
+        schema = {"type": "object", "properties": {
+            "decision": {"type": "string", "enum": ["fix_script", "product_failure", "cannot_test", "inconclusive"]},
+            "summary": {"type": "string"}, "root_cause": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+            "confidence": {"type": "number"},
+            "fixed_script": {"type": "string"}, "change_summary": {"type": "string"},
+            "blocker": {"type": "string"}, "next_step": {"type": "string"},
+            "lesson": LESSON_SCHEMA},
+            "required": ["decision", "summary", "root_cause", "evidence", "confidence", "fixed_script", "change_summary",
+                         "blocker", "next_step", "lesson"], "additionalProperties": False}
+        d = await _claude_script(prompt, schema)
+        if last_try and d.get("decision") == "fix_script":
+            d["decision"] = "inconclusive"
+        return d
 
     async def _with_bugs(self, p: dict) -> dict:
         from app.services.nextgen_lab_service import get_nextgen_lab_service
@@ -644,7 +1049,8 @@ METHOD — do all of these:
             out.append({"id": p["id"], "epic": p["epic"], "provider": p["provider"], "created_at": p["created_at"],
                         "finished_at": p.get("finished_at"), "total": len(its),
                         "runnable": sum(1 for i in its if i["kind"] != "repo_only"),
-                        "busy": any(i["state"] in ("queued", "generating") or i.get("run_state") in ("queued", "running") for i in its),
+                        "busy": any(i["state"] in ("queued", "generating", "reviewing") or i.get("run_state") in ("queued", "running")
+                                    or (i.get("autofix") or {}).get("state") in ("queued", "running") for i in its),
                         "passed": sum(1 for i in its if i.get("run_state") == "passed"),
                         "failed": sum(1 for i in its if i.get("run_state") in ("failed", "error"))})
         return out

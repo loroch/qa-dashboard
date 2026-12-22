@@ -552,7 +552,8 @@ async def epic_qa_plans(epic: Optional[str] = None):
 async def epic_qa_create(body: dict):
     return await _guard(_epicqa().create_plan(
         body.get("epic_key") or "", body.get("provider") or "claude", body.get("keys") or [],
-        body.get("code_files") or [], bool(body.get("run", True)), bool(body.get("allow_writes", False))), "Epic QA plan")
+        body.get("code_files") or [], bool(body.get("run", True)), bool(body.get("allow_writes", False)),
+        body.get("deep", True) is not False), "Epic QA plan")
 
 
 @router.get("/epic-qa/plans/{pid}")
@@ -569,6 +570,24 @@ async def epic_qa_run(pid: int, body: Optional[dict] = None):
 @router.post("/epic-qa/plans/{pid}/items/{i}/regenerate")
 async def epic_qa_regen(pid: int, i: int):
     return await _guard(_epicqa().regenerate(pid, i), "Epic QA regenerate")
+
+
+@router.post("/epic-qa/plans/{pid}/items/{i}/autofix")
+async def epic_qa_item_autofix(pid: int, i: int, body: Optional[dict] = None):
+    """The debugger loop for one test: diagnose → fix the script → run again (up to max_attempts) → a clear conclusion."""
+    return await _guard(_epicqa().autofix(pid, i, (body or {}).get("max_attempts", 3)), "Auto-fix")
+
+
+@router.post("/epic-qa/plans/{pid}/autofix")
+async def epic_qa_plan_autofix(pid: int, body: Optional[dict] = None):
+    """The same loop for every failed test of the plan, one after the other."""
+    return await _guard(_epicqa().autofix(pid, None, (body or {}).get("max_attempts", 3)), "Auto-fix")
+
+
+@router.post("/epic-qa/plans/{pid}/items/{i}/writes")
+async def epic_qa_item_writes(pid: int, i: int, body: Optional[dict] = None):
+    """{allow_writes: true | false | null}: this test always runs with writes, always read-only, or follows the plan."""
+    return await _guard(_epicqa().set_item_writes(pid, i, (body or {}).get("allow_writes")), "Epic QA item writes")
 
 
 @router.delete("/epic-qa/plans/{pid}")
@@ -620,3 +639,64 @@ async def jira_issue_move_to(key: str, body: dict):
         logger.info("move-to: %s → %s via %s", key, target, path)
         return {"key": key, "status": path[-1] if path else target, "path": path}
     return await _guard(go(), "Jira move")
+
+
+# ---------------------------------------------------------------- NextGen debugger skill (method + lessons learned)
+from app.services import nextgen_debugger_skill as _skill_svc
+from fastapi.responses import PlainTextResponse
+
+
+class LessonIn(BaseModel):
+    category: str = "repro-logic"
+    title: str = ""
+    symptom: str = ""
+    cause: str = ""
+    rule: str = ""
+    source: str = ""
+
+
+class LessonPatch(BaseModel):
+    status: Optional[str] = None
+    category: Optional[str] = None
+    title: Optional[str] = None
+    symptom: Optional[str] = None
+    cause: Optional[str] = None
+    rule: Optional[str] = None
+
+
+async def _sync(fn, *a):
+    return fn(*a)
+
+
+@router.get("/debugger-skill")
+async def debugger_skill():
+    return await _guard(_sync(_skill_svc.overview), "Debugger skill")
+
+
+@router.get("/debugger-skill/prompt", response_class=PlainTextResponse)
+async def debugger_skill_prompt():
+    return _skill_svc.prompt_block()
+
+
+@router.get("/debugger-skill/export", response_class=PlainTextResponse)
+async def debugger_skill_export():
+    return _skill_svc.export_markdown() or "(no accepted runtime lessons to export)"
+
+
+@router.post("/debugger-skill/lessons")
+async def debugger_skill_add(body: LessonIn):
+    rec = _skill_svc.propose(body.model_dump(), accepted=True)
+    if not rec:
+        raise HTTPException(status_code=400, detail="A lesson needs a title and a rule, and must not repeat an existing title")
+    return rec
+
+
+@router.patch("/debugger-skill/lessons/{lid}")
+async def debugger_skill_patch(lid: str, body: LessonPatch):
+    return await _guard(_sync(_skill_svc.update, lid, body.model_dump(exclude_none=True)), "Update lesson")
+
+
+@router.delete("/debugger-skill/lessons/{lid}")
+async def debugger_skill_delete(lid: str):
+    await _guard(_sync(_skill_svc.delete, lid), "Delete lesson")
+    return {"deleted": lid}

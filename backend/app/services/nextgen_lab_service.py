@@ -40,7 +40,7 @@ DEFAULT_ROUTES = ["/overview", "/activity", "/users", "/roles", "/organizations"
 HARNESS = r"""
 const { chromium } = require('playwright');
 const CFG = JSON.parse(process.env.LAB_CONFIG);
-const out = { steps: [], tests: [], console: [], failedRequests: [], blockedWrites: [], apiCalls: [], pages: [], passed: false, error: null,
+const out = { steps: [], tests: [], console: [], failedRequests: [], blockedWrites: [], apiCalls: [], pages: [], sessionEvents: [], passed: false, error: null,
               allowWrites: CFG.allowWrites !== false };
 const log = (...a) => console.log('[lab]', ...a);
 // POSTs that only read data (or sign in) — allowed even when writes are blocked.
@@ -54,10 +54,13 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
   const page = await context.newPage();
   let currentTest = null, currentStep = null;
   // evidence: every page the browser landed on (main frame only)
-  page.on('framenavigated', f => { if (f !== page.mainFrame()) return; const u = f.url().replace(CFG.url, '') || '/';
+  let navCount = 0, stepCalls = [];
+  page.on('framenavigated', f => { if (f !== page.mainFrame()) return; navCount++; const u = f.url().replace(CFG.url, '') || '/';
     if (out.pages.length < 80 && out.pages[out.pages.length - 1]?.url !== u) out.pages.push({ url: u, step: currentStep, test: currentTest && currentTest.id }); });
   const clip = (v, n) => { try { return (typeof v === 'string' ? v : JSON.stringify(v)).slice(0, n); } catch (_) { return ''; } };
   function recordCall(method, url, status, ms, body, resBody, blocked) {
+    if (stepCalls.length < 40) stepCalls.push({ m: method, p: url.replace(CFG.url, ''), s: status, ms, blocked: !!blocked,
+                                                req: body === undefined ? '' : clip(body, 400), res: clip(resBody, 700) });
     if (out.apiCalls.length >= 200) return;
     out.apiCalls.push({ m: method, p: url.replace(CFG.url, ''), s: status, ms, blocked: !!blocked, step: currentStep,
                         test: currentTest && currentTest.id, req: body === undefined ? '' : clip(body, 500), res: clip(resBody, 1200) });
@@ -72,6 +75,10 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
   // refresh token), so api() reuses the newest Authorization header the signed-in page itself sent.
   let bearer = null;
   page.on('request', q => { const a = q.headers()['authorization']; if (a && /^bearer /i.test(a) && q.url().includes('/api/')) bearer = a; });
+  // who the QA account is: the sign-in answer carries userId / tenantId (GET /auth/me does not)
+  const me = { userId: null, tenantId: null, email: CFG.user || null };
+  page.on('response', r => { if (/\/auth\/sign-in$/.test(r.url().split('?')[0]) && r.status() < 300)
+    r.json().then(b => { if (b && b.userId) { me.userId = b.userId; me.tenantId = b.tenantId || null; } }).catch(() => {}); });
   // Version Validation read-only runs: every API write is answered 418 instead of reaching the server.
   if (CFG.allowWrites === false) {
     await page.route('**/api/**', route => {
@@ -83,24 +90,54 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
   }
   let shots = 0;
   async function snap() { const p = `${CFG.shotPrefix}_${++shots}.png`; await page.screenshot({ path: p }).catch(() => {}); return shots; }
+  // A step that only called api() never touched the browser: a screenshot of the page would just show whatever
+  // was left open (usually the page after sign-in). Picture the API calls themselves instead.
+  const esc = s => String(s == null ? '' : s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  async function snapApi(name, calls, error) {
+    const p = `${CFG.shotPrefix}_${++shots}.png`;
+    const rows = calls.map(c => {
+      const col = c.blocked ? '#f59e0b' : c.s >= 400 ? '#f87171' : '#4ade80';
+      return `<div class="c"><div><b>${esc(c.m)}</b> ${esc(c.p)} <span style="color:${col}">&rarr; ${c.blocked ? '418 blocked (read-only run, never sent)' : c.s}</span> <i>${c.ms} ms</i></div>` +
+        (c.req ? `<pre>request: ${esc(c.req)}</pre>` : '') + `<pre>response: ${esc(c.res)}</pre></div>`;
+    }).join('');
+    const html = `<html><body style="margin:0;background:#0b1220;color:#e2e8f0;font:13px Consolas,monospace;padding:18px">
+      <div style="font:600 16px Segoe UI,sans-serif;margin-bottom:4px">${esc(name)}</div>
+      <div style="color:#94a3b8;font-family:Segoe UI,sans-serif;margin-bottom:12px">API-only step: no browser action. The browser stayed on ${esc(page.url().replace(CFG.url, '') || '/')}. These are the calls the step made:</div>
+      ${rows}${error ? `<div style="margin-top:12px;padding:8px;border:1px solid #f87171;color:#fca5a5">FAILED: ${esc(error)}</div>` : ''}
+      <style>.c{border:1px solid #1e293b;border-radius:6px;padding:8px;margin-bottom:8px}pre{margin:4px 0 0;white-space:pre-wrap;word-break:break-all;color:#cbd5e1}i{color:#64748b}</style></body></html>`;
+    let pg;
+    try { pg = await context.newPage(); await pg.setViewportSize({ width: 1440, height: 900 }); await pg.setContent(html); await pg.screenshot({ path: p }); }
+    catch (_) { await page.screenshot({ path: p }).catch(() => {}); }
+    finally { if (pg) await pg.close().catch(() => {}); }
+    return shots;
+  }
+  const apiOnly = (nav0, calls) => calls.length > 0 && navCount === nav0;
   async function step(name, fn) {
     const t0 = Date.now(); log('step:', name);
     const prevStep = currentStep; currentStep = name;
+    const nav0 = navCount, prevCalls = stepCalls; stepCalls = [];
+    const done = () => { const mine = stepCalls; stepCalls = prevCalls.concat(mine).slice(0, 40); return mine; };
     try {
       await fn();
       currentStep = prevStep;
-      out.steps.push({ name, ok: true, ms: Date.now() - t0, shot: await snap(), url: page.url(), test: currentTest && currentTest.id });
+      const calls = done(), api = apiOnly(nav0, calls);
+      out.steps.push({ name, ok: true, ms: Date.now() - t0, kind: api ? 'api' : 'ui', calls: calls.length,
+                       shot: api ? await snapApi(name, calls) : await snap(), url: page.url(), test: currentTest && currentTest.id });
       log(`  ok (${Date.now() - t0} ms)`);
     } catch (e) {
       currentStep = prevStep;
-      const msg = String((e && e.message) || e).split('\n')[0].slice(0, 600);
+      const calls = done(), api = apiOnly(nav0, calls);
+      let msg = String((e && e.message) || e).split('\n')[0].slice(0, 600);
       const detail = String((e && e.message) || e).slice(0, 2500);
+      const k = kicked();
+      if (k && k !== 'not-signed-in' && !/^SESSION/.test(msg)) msg = `SESSION ${k.toUpperCase()}: the QA account was signed out mid-step (another sign-in as the same account) - original error: ${msg}`.slice(0, 600);
       // what the page actually offered at the moment of failure — the "Explain failure" AI reads it
       let outline = '';
       try { outline = await page.locator('body').ariaSnapshot({ timeout: 5000 }); }
       catch (_) { outline = await page.locator('body').innerText({ timeout: 3000 }).catch(() => ''); }
       out.steps.push({ name, ok: false, ms: Date.now() - t0, error: msg, detail, outline: String(outline).slice(0, 12000),
-                       shot: await snap(), url: page.url(), title: await page.title().catch(() => ''),
+                       kind: api ? 'api' : 'ui', calls: calls.length,
+                       shot: api ? await snapApi(name, calls, msg) : await snap(), url: page.url(), title: await page.title().catch(() => ''),
                        test: currentTest && currentTest.id });
       log('  FAILED:', msg);
       throw e;
@@ -129,7 +166,32 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
   process.on('unhandledRejection', e => { try { log('ignored unhandled promise rejection:', String((e && e.message) || e).slice(0, 200)); } catch (_) {} });
   // K1-NG keeps server-sent-event streams open (flags, users, camera status), so the network
   // never goes idle: wait for the rendered shell instead of 'networkidle'.
+  const loginPathOf = () => CFG.loginPath || '/sign-in';
+  // on the sign-in page: why. 'revoked' / 'idle-timeout'… = the app ended the session; 'not-signed-in' = never signed in
+  const kicked = () => { const u = String(page.url()); if (!u.includes(loginPathOf())) return null;
+    const m = u.match(/sessionEndReason=([\w-]+)/); return m ? m[1] : 'not-signed-in'; };
+  // k1-ng-dev enforces one session per user: another sign-in as the QA account (a person, the hub, another run)
+  // revokes this one. Record it as evidence, sign in again and go on.
+  async function recover(where) {
+    const reason = kicked() || 'unauthorized';
+    if (reason === 'not-signed-in') {       // the script skipped login(): sign in for it rather than fail on the sign-in page
+      log(`not signed in at ${where} - signing in automatically (the script did not call login())`);
+      out.autoLogin = (out.autoLogin || 0) + 1;
+      bearer = null;
+      await login();
+      return;
+    }
+    out.sessionEvents.push({ at: new Date().toISOString(), step: currentStep, test: currentTest && currentTest.id, reason, where });
+    log(`SESSION ${reason.toUpperCase()} at ${where} (another sign-in as the QA account) - signing in again`);
+    if (out.sessionEvents.length > 3) throw new Error(`SESSION REVOKED repeatedly (${reason}): someone keeps signing in as the QA account - stop other uses of it and re-run`);
+    bearer = null;
+    await loginOnce(CFG.user, CFG.password);
+  }
   async function open(route, ms = 30000) {
+    await openOnce(route, ms);
+    if (kicked() && !String(route).startsWith(loginPathOf())) { await recover(`open(${route})`); await openOnce(route, ms); }
+  }
+  async function openOnce(route, ms) {
     await page.goto(CFG.url + route, { waitUntil: 'domcontentloaded', timeout: ms });
     await page.locator('main, [role=main], router-outlet + *').first().waitFor({ state: 'attached', timeout: ms }).catch(() => {});
     await page.waitForFunction(() => !document.querySelector('mat-progress-spinner, mat-spinner, .mat-mdc-progress-spinner, [aria-busy=true]'),
@@ -162,8 +224,8 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
   async function api(method, path, body, headers = {}) {
     method = String(method || 'GET').toUpperCase();
     const url = /^https?:/.test(path) ? path : CFG.url + (String(path).startsWith('/api/') ? path : '/api/v1' + (String(path).startsWith('/') ? '' : '/') + path);
-    if (!bearer) {   // make the app call its API once so its token is seen
-      await open('/overview').catch(() => {});
+    if (!bearer) {   // make the app call its API once so its token is seen (open() signs in first if needed)
+      await open('/overview').catch(e => log('api(): could not open /overview:', String(e.message || e).slice(0, 120)));
       for (let i = 0; i < 20 && !bearer; i++) await page.waitForTimeout(500);
       if (!bearer) throw new Error('api(): no Bearer token seen — call login() first');
     }
@@ -174,14 +236,33 @@ const READ_POST = [/\/auth\//, /sign-in/, /refresh/, /search/i, /filter/i, /quer
       return { status: 418, ok: false, blocked: true, headers: {}, body: { blockedByQaGuard: true } };
     }
     const tc = Date.now();
-    const res = await page.request.fetch(url, { method, headers: { authorization: bearer, ...headers },
+    const send = () => page.request.fetch(url, { method, headers: { authorization: bearer, ...headers },
       ...(body !== undefined ? { data: body } : {}), failOnStatusCode: false, timeout: 30000 });
+    let res = await send();
+    if (res.status() === 401 && !/\/auth\//.test(url)) {
+      recordCall(method, url, 401, Date.now() - tc, body, 'session no longer valid - signing in again and retrying once');
+      await recover(`api(${method} ${url.replace(CFG.url, '')})`);
+      if (!bearer) { await openOnce('/overview', 30000).catch(() => {}); for (let i = 0; i < 20 && !bearer; i++) await page.waitForTimeout(500); }
+      res = await send();
+    }
     const text = await res.text().catch(() => '');
     let parsed = text; try { parsed = JSON.parse(text); } catch (_) {}
     if (res.status() >= 400 && res.status() !== 418) out.failedRequests.push(`${res.status()} ${method} ${url.replace(CFG.url, '')}`.slice(0, 250));
     recordCall(method, url, res.status(), Date.now() - tc, body, parsed);
     log(`  api ${method} ${url.replace(CFG.url, '')} -> ${res.status()}`);
     return { status: res.status(), ok: res.ok(), headers: res.headers(), body: parsed };
+  }
+  // whoami(): {userId, tenantId, email} of the signed-in QA account, e.g. to place it in a test organisation
+  // (POST /users/{userId}/organisations) and take it out again in Cleanup.
+  async function whoami() {
+    if (!me.userId && me.email) {
+      const r = await api('GET', '/users?search=' + encodeURIComponent(me.email) + '&pageSize=20');
+      const row = ((r.body && r.body.rows) || []).find(u => String(u.email).toLowerCase() === String(me.email).toLowerCase());
+      if (row) me.userId = row.id;
+    }
+    if (!me.userId) throw new Error('SETUP: could not find the QA account\'s own user id');
+    log('whoami: ' + me.userId);
+    return { ...me };
   }
   const expect = {
     async visible(selector, ms = 15000) { await page.locator(selector).first().waitFor({ state: 'visible', timeout: ms }); },

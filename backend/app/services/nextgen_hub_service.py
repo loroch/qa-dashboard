@@ -599,6 +599,12 @@ class NextGenHubService:
                                               "error": str(exc)[:200]}
                     out["error"] = out["error"] or f"{path}: {exc}"
             user, pw = cfg["env"].get("user"), cfg["env"].get("password")
+            # k1-ng-dev enforces one session per user (flag identity.single-session, K1NG-2261): signing in here
+            # would revoke the QA account's session inside a running Lab test, so skip the sign-in check meanwhile.
+            from app.services.nextgen_lab_service import get_nextgen_lab_service
+            if user and pw and get_nextgen_lab_service().live:
+                out["login_skipped"] = "sign-in check skipped: a Lab run is using the QA account (single-session would revoke it)"
+                user = None
             if user and pw:
                 t0 = time.perf_counter()
                 try:

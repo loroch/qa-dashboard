@@ -8,7 +8,7 @@ import {
   Settings, Loader2, CheckCircle2, XCircle, AlertTriangle, Info, GitMerge, ExternalLink, X, Search, Play,
   Wand2, Copy, RefreshCw, Rocket, CircleDot, Palette, Send, FileCode2,
   ChevronDown, ChevronRight, Plus, Trash2, ClipboardList, BookOpen, FileText,
-  Bug, ClipboardCheck,
+  Bug, ClipboardCheck, Wrench,
 } from 'lucide-react'
 
 // Snapshot builds, AI calls and lab runs are slow
@@ -35,7 +35,7 @@ const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'shor
 const TABS = [
   ['overview', 'Overview', LayoutDashboard], ['epicqa', 'Epic QA', ClipboardCheck], ['trace', 'Requirements & Releases', ListChecks], ['ux', 'UX Reference', Palette],
   ['domains', 'Domains & Risk', ShieldAlert], ['tests', 'Tests & Coverage', FlaskConical],
-  ['env', 'Environment', Server], ['lab', 'Playwright Lab', PlayCircle], ['advisor', 'AI Test Advisor', Sparkles], ['generated', 'Generated tests', Wand2],
+  ['env', 'Environment', Server], ['lab', 'Playwright Lab', PlayCircle], ['advisor', 'AI Test Advisor', Sparkles], ['generated', 'Generated tests', Wand2], ['skill', 'Debugger skill', Bug],
   ['slack', 'Slack', MessageSquare], ['alerts', 'Notifications', Bell], ['settings', 'Settings', Settings],
 ]
 
@@ -402,6 +402,7 @@ export default function NextGenHubPage() {
             {tab === 'lab' && <Lab {...ctx} draft={labDraft} clearDraft={() => setLabDraft(null)} />}
             {tab === 'advisor' && <Advisor {...ctx} target={advisorTarget} />}
             {tab === 'generated' && <GeneratedTests {...ctx} batchId={genBatch} />}
+            {tab === 'skill' && <DebuggerSkill />}
             {tab === 'slack' && <Slack {...ctx} />}
             {tab === 'alerts' && <Alerts {...ctx} />}
             {tab === 'settings' && <SettingsTab />}
@@ -2452,7 +2453,7 @@ function Environment({ snap }) {
             </div>
             <div className="space-y-1">
               <p className="font-medium">QA account sign-in</p>
-              {!cur.login && <p className="text-gray-500">No QA account configured (Settings → Environment).</p>}
+              {!cur.login && <p className="text-gray-500">{cur.login_skipped || 'No QA account configured (Settings → Environment).'}</p>}
               {cur.login && <p>{cur.login.ok ? <Pill tone="green">signed in</Pill> : <Pill tone="red">failed {cur.login.status || ''}</Pill>} {cur.login.ms} ms {cur.login.detail || cur.login.error || ''}</p>}
               {cur.login?.roles && <p>Roles: {cur.login.roles.join(', ') || '—'}</p>}
               {v.subsystems && <pre className="bg-gray-50 dark:bg-slate-800 rounded p-2 overflow-auto max-h-40">{JSON.stringify(v.subsystems, null, 1)}</pre>}
@@ -2522,6 +2523,10 @@ function FailureExplanation({ run, onApplyScript, autoRef }) {
           {x.root_cause && <p><b>Root cause:</b> {x.root_cause}</p>}
           {!!x.evidence?.length && <><p className="font-medium">Evidence</p><ul className="list-disc ml-4 space-y-0.5">{x.evidence.map((e, i) => <li key={i}>{e}</li>)}</ul></>}
           {!!x.next_steps?.length && <><p className="font-medium">Next steps</p><ol className="list-decimal ml-4 space-y-0.5">{x.next_steps.map((e, i) => <li key={i}>{e}</li>)}</ol></>}
+          {x.lesson?.worth_learning && (
+            <p className="border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 rounded p-2">
+              <BookOpen className="inline h-3.5 w-3.5 mr-1 text-blue-600" /><b>Lesson for the debugger skill:</b> {x.lesson.title}. <i>{x.lesson.rule}</i>
+              {' '}<span className="text-gray-500">{x.lesson_proposed ? `Proposed as ${x.lesson_proposed}: accept or reject it in the "Debugger skill" tab.` : 'Already covered by an existing lesson.'}</span></p>)}
           {x.fixed_script && (
             <div className="space-y-1">
               <p className="font-medium">Suggested script fix</p>
@@ -3107,6 +3112,7 @@ function EpicQA({ snap, jiraBase, toLab, epicKey: initialEpic }) {
   }, [sc?.epic?.key, scope.dataUpdatedAt]) // eslint-disable-line react-hooks/exhaustive-deps
   const [runNow, setRunNow] = useState(true)
   const [writes, setWrites] = useState(false)
+  const [deep, setDeep] = useState(true)
 
   const plansQ = useQuery({ queryKey: ['ng-epicqa-plans', epicKey], enabled: !!epicKey, queryFn: () => get('/epic-qa/plans', { epic: epicKey }),
     refetchInterval: (x) => ((x.state.data?.plans || []).some(p => p.busy) ? 5000 : 30000) })
@@ -3115,7 +3121,7 @@ function EpicQA({ snap, jiraBase, toLab, epicKey: initialEpic }) {
   useEffect(() => { setPlanId(null) }, [epicKey])
   useEffect(() => { if (!planId && plans.length) setPlanId(plans[0].id) }, [plans, planId])
   const create = useMutation({
-    mutationFn: (provider) => post('/epic-qa/plans', { epic_key: epicKey, provider, run: runNow, allow_writes: writes,
+    mutationFn: (provider) => post('/epic-qa/plans', { epic_key: epicKey, provider, run: runNow, allow_writes: writes, deep,
       keys: Object.keys(pick).filter(k => pick[k]), code_files: Object.keys(files).filter(f => files[f]) }),
     onSuccess: (p) => { setPlanId(p.id); qc.invalidateQueries({ queryKey: ['ng-epicqa-plans', epicKey] }) },
   })
@@ -3233,6 +3239,7 @@ function EpicQA({ snap, jiraBase, toLab, epicKey: initialEpic }) {
               {create.isPending && create.variables === 'grok' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}Generate with Grok</button>
             <label className="text-xs flex items-center gap-1"><input type="checkbox" checked={runNow} onChange={e => setRunNow(e.target.checked)} />run them on k1-ng-dev right after generating</label>
             <label className="text-xs flex items-center gap-1" title="Off: every API write is blocked and recorded (read-only run)"><input type="checkbox" checked={writes} onChange={e => setWrites(e.target.checked)} />allow writes (QA data)</label>
+            <label className="text-xs flex items-center gap-1" title="On: the debugger reviews every script against the API contract, the web routes, the developer tests and its lessons before the first run (thinking deeply), and every failure goes straight into Auto-fix, so each test ends with a verdict (PASS / FAIL / BUG REPRODUCES / NOT REPRODUCED / CANNOT TEST). Slower and uses more AI tokens."><input type="checkbox" checked={deep} onChange={e => setDeep(e.target.checked)} /><Wrench className="h-3 w-3" />deep mode: review before running + auto-fix failures</label>
           </div>
           <ErrorBox error={create.error} />
         </Card>
@@ -3248,11 +3255,23 @@ function EpicQA({ snap, jiraBase, toLab, epicKey: initialEpic }) {
 function EpicQaPlan({ planId, plans, setPlanId, jiraBase, toLab, epic, notReady, onEpicMoved }) {
   const qc = useQueryClient()
   const det = useQuery({ queryKey: ['ng-epicqa-plan', planId], enabled: !!planId, queryFn: () => get(`/epic-qa/plans/${planId}`),
-    refetchInterval: (x) => ((x.state.data?.items || []).some(i => ['queued', 'generating'].includes(i.state) || ['queued', 'running'].includes(i.run_state)) ? 3000 : false) })
+    refetchInterval: (x) => ((x.state.data?.items || []).some(i => ['queued', 'generating', 'reviewing'].includes(i.state) || ['queued', 'running'].includes(i.run_state)
+      || ['queued', 'running'].includes(i.autofix?.state)) ? 3000 : false) })
   const p = det.data
   const refresh = () => { qc.invalidateQueries({ queryKey: ['ng-epicqa-plan', planId] }); qc.invalidateQueries({ queryKey: ['ng-epicqa-plans'] }) }
-  const runM = useMutation({ mutationFn: (only) => post(`/epic-qa/plans/${planId}/run`, { only }), onSuccess: refresh })
+  const runM = useMutation({ mutationFn: (arg) => post(`/epic-qa/plans/${planId}/run`, Array.isArray(arg) || arg == null ? { only: arg } : arg), onSuccess: refresh })
   const regen = useMutation({ mutationFn: (i) => post(`/epic-qa/plans/${planId}/items/${i}/regenerate`), onSuccess: refresh })
+  const writesM = useMutation({ mutationFn: ({ i, v }) => post(`/epic-qa/plans/${planId}/items/${i}/writes`, { allow_writes: v }), onSuccess: refresh })
+  const fixM = useMutation({ mutationFn: (i) => post(i == null ? `/epic-qa/plans/${planId}/autofix` : `/epic-qa/plans/${planId}/items/${i}/autofix`, { max_attempts: 3 }),
+    onSuccess: (_, i) => { refresh(); if (i != null) setOpen(o => ({ ...o, [i]: true })) } })
+  // per-test write mode: undefined = follows the plan, true = always writes, false = always read-only
+  const cycleWrites = (it) => {
+    const cur = it.allow_writes
+    const next = cur === undefined || cur === null ? true : cur === true ? false : null
+    if (next === true && !window.confirm(`Always run "${it.title}" with writes allowed?\n\nIt may create, change and delete data on k1-ng-dev ` +
+      `(named "QA-HUB …", removed in its Cleanup step) every time it runs: Run all, Re-run failed and Run again. The other tests keep their own setting.`)) return
+    writesM.mutate({ i: it.i, v: next })
+  }
   const delM = useMutation({ mutationFn: (id) => api.delete(`/epic-qa/plans/${id}`).then(r => r.data), onSuccess: () => { setPlanId(null); qc.invalidateQueries({ queryKey: ['ng-epicqa-plans'] }) } })
   const [open, setOpen] = useState({})
   const [bugFor, setBugFor] = useState(null)    // run id
@@ -3263,7 +3282,8 @@ function EpicQaPlan({ planId, plans, setPlanId, jiraBase, toLab, epic, notReady,
   const runnable = its.filter(i => i.kind !== 'repo_only')
   const passed = runnable.filter(i => i.run_state === 'passed').length
   const failed = runnable.filter(i => ['failed', 'error'].includes(i.run_state))
-  const busy = its.some(i => ['queued', 'generating'].includes(i.state) || ['queued', 'running'].includes(i.run_state))
+  const busy = its.some(i => ['queued', 'generating', 'reviewing'].includes(i.state) || ['queued', 'running'].includes(i.run_state)
+    || ['queued', 'running'].includes(i.autofix?.state))
   const notRun = runnable.filter(i => !i.run_state || i.state === 'error').length
   const allPassed = runnable.length > 0 && passed === runnable.length
   const openInLab = (it) => toLab?.({ name: it.title, script: it.script, issue_key: it.keys[0] || epic.key, runId: it.run_id || undefined,
@@ -3279,17 +3299,25 @@ function EpicQaPlan({ planId, plans, setPlanId, jiraBase, toLab, epic, notReady,
           <button className="btn-primary text-xs flex items-center gap-1" disabled={busy || runM.isPending || !its.some(i => i.script)} onClick={() => runM.mutate(null)}>
             {busy || runM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}{busy ? 'Working…' : 'Run all again'}</button>
           {failed.length > 0 && !busy && <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => runM.mutate(failed.map(i => i.i))}><RefreshCw className="h-3 w-3" />Re-run failed ({failed.length})</button>}
+          {failed.length > 0 && !busy && <button className="btn-primary text-xs flex items-center gap-1 !bg-indigo-600 hover:!bg-indigo-700" disabled={fixM.isPending}
+            title="For every failed test, one after the other: the debugger diagnoses the run, fixes the script and runs it again (up to 3 times), then gives a clear conclusion"
+            onClick={() => window.confirm(`Auto-fix ${failed.length} failed test(s)?\n\nFor each: diagnose → fix the script → run again on k1-ng-dev, up to 3 times, then a conclusion (PASS / BUG REPRODUCES / FAIL / CANNOT TEST / INCONCLUSIVE).\nRuns sign in as the QA account. Tests pinned to writes may create QA-HUB data (cleaned up).`) && fixM.mutate(null)}>
+            <Wrench className="h-3 w-3" />Auto-fix failed ({failed.length})</button>}
           <button className="text-gray-400 hover:text-red-500" title="Delete this plan (the Lab runs stay)" onClick={() => window.confirm(`Delete plan #${p.id}?`) && delM.mutate(p.id)}><Trash2 className="h-3.5 w-3.5" /></button>
         </StepHead>
         <div className="flex flex-wrap items-center gap-2 text-xs mb-2">
           <Pill tone="purple">{p.provider}</Pill>
           <span>{runnable.length} runnable · <b className="text-green-700">{passed} passed</b> · <b className="text-red-600">{failed.length} failed</b> · {notRun} not run{its.length > runnable.length ? ` · ${its.length - runnable.length} repo-only` : ''}</span>
           <span className="text-gray-500">· {p.allow_writes ? 'writes allowed' : 'read-only'} · one run at a time</span>
+          {p.code_ref
+            ? <span title={`Tests were generated / ported from this code. develop head: ${p.code_ref.dev_head || '?'}${p.code_ref.fetched_at ? ` · repo fetched ${ago(p.code_ref.fetched_at)}` : ''}${p.code_ref.fetch_error ? ` · fetch failed: ${p.code_ref.fetch_error}` : ''}`}>
+                <Pill tone={p.code_ref.on_build && !p.code_ref.fetch_error ? 'green' : 'amber'}>code: {p.code_ref.label}</Pill></span>
+            : <span title="Created before plans recorded their code version — create a new plan"><Pill tone="amber">code version not recorded (old plan)</Pill></span>}
         </div>
         {runnable.length > 0 && <div className="h-2 rounded bg-gray-200 dark:bg-slate-700 overflow-hidden flex mb-3">
           <div className="bg-green-500" style={{ width: `${(passed / runnable.length) * 100}%` }} />
           <div className="bg-red-500" style={{ width: `${(failed.length / runnable.length) * 100}%` }} /></div>}
-        <ErrorBox error={runM.error || regen.error || det.error} />
+        <ErrorBox error={runM.error || regen.error || writesM.error || fixM.error || det.error} />
         <div className="space-y-1.5">
           {its.map(it => {
             const [sl, st, stip] = SRC[it.kind]
@@ -3305,10 +3333,14 @@ function EpicQaPlan({ planId, plans, setPlanId, jiraBase, toLab, epic, notReady,
                   {it.kind === 'repo_only'
                     ? <span className="text-gray-500 font-mono" title="Run it in the repo">{it.run_cmd}</span>
                     : <>
-                      <span className="flex items-center gap-1">{it.state === 'generating' && <Loader2 className="h-3 w-3 animate-spin" />}
+                      <span className="flex items-center gap-1">{['generating', 'reviewing'].includes(it.state) && <Loader2 className="h-3 w-3 animate-spin" />}
                         <Pill tone={genTone(it.state === 'ready' ? 'done' : it.state)}>{it.state === 'ready' ? 'script ready' : it.state}</Pill></span>
                       <span className="flex items-center gap-1">{it.run_state === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
                         {it.run_state ? <Pill tone={genTone(it.run_state)}>{it.run_state}{it.steps ? ` · ${it.steps_ok}/${it.steps}` : ''}</Pill> : <span className="text-gray-400">not run</span>}</span>
+                      {it.run_id && !['queued', 'running'].includes(it.run_state) &&
+                        <button className="text-[11px] px-2 py-0.5 rounded border border-brand-500 text-brand-600 hover:bg-brand-50 dark:hover:bg-slate-800 flex items-center gap-1"
+                                title="Show what Playwright saw: every step with its screenshot" onClick={() => setOpen(o => ({ ...o, [it.i]: !o[it.i] }))}>
+                          <PlayCircle className="h-3 w-3" />{open[it.i] ? 'Hide screens' : 'Screens'}</button>}
                       {it.run_id && <button className="text-brand-600 hover:underline" onClick={() => openInLab(it)} title="Open the run (log, screenshots) in the Playwright Lab">run #{it.run_id}</button>}
                       {it.bug && <a className="font-mono text-red-600 underline" href={it.bug.url} target="_blank" rel="noreferrer" title={it.bug.summary}>{it.bug.key}</a>}
                       {it.run_state === 'passed' && it.run_id && it.keys.length === 1 && (moved[it.i]
@@ -3323,17 +3355,32 @@ function EpicQaPlan({ planId, plans, setPlanId, jiraBase, toLab, epic, notReady,
                                 title={`Your decision: approve ${it.keys[0]} despite the failure (moves it on in Jira with your reason)`}
                                 onClick={() => setMoveFor({ runId: it.run_id, i: it.i, approve: true })}><CheckCircle2 className="h-3 w-3" />Approve anyway</button>}
                       {['failed', 'error'].includes(it.run_state) && moved[it.i] && <Pill tone="amber">{it.keys[0]} → {moved[it.i]} (approved)</Pill>}
+                      {(() => {
+                        const w = it.allow_writes, eff = w ?? !!p.allow_writes
+                        return <button disabled={writesM.isPending || ['queued', 'running'].includes(it.run_state)} onClick={() => cycleWrites(it)}
+                          title={`Click to change. Now: ${w === true ? 'ALWAYS with writes allowed' : w === false ? 'always read-only' : `follows the plan (${p.allow_writes ? 'writes allowed' : 'read-only'})`}. Cycle: follow plan → always writes → always read-only.`}
+                          className={`text-[11px] px-2 py-0.5 rounded border ${eff ? 'border-amber-500 text-amber-700 bg-amber-50 dark:text-amber-300 dark:bg-amber-900/20' : 'border-gray-300 text-gray-500 dark:border-slate-600'}`}>
+                          {eff ? '✎ writes' : 'read-only'}{w == null ? ' (plan)' : ' · pinned'}</button>
+                      })()}
+                      {it.script && ['failed', 'error'].includes(it.run_state) && !['queued', 'running'].includes(it.autofix?.state) &&
+                        <button className="text-[11px] px-2 py-0.5 rounded flex items-center gap-1 text-white bg-indigo-600 hover:bg-indigo-700" disabled={fixM.isPending}
+                                title="The debugger diagnoses this failure, fixes the script and runs it again (up to 3 times) until it passes or a clear conclusion is reached"
+                                onClick={() => fixM.mutate(it.i)}><Wrench className="h-3 w-3" />Auto-fix</button>}
                       {it.script && !['queued', 'running'].includes(it.run_state) &&
                         <button className="btn-secondary text-[11px] px-2 py-0.5 flex items-center gap-1" disabled={runM.isPending} onClick={() => runM.mutate([it.i])}><Play className="h-3 w-3" />{it.run_state ? 'Run again' : 'Run'}</button>}
-                      {!['generating', 'queued'].includes(it.state) && !['queued', 'running'].includes(it.run_state) &&
+                      {!['generating', 'reviewing', 'queued'].includes(it.state) && !['queued', 'running'].includes(it.run_state) &&
                         <button className="text-gray-400 hover:text-brand-600" title={`Write this test again with ${p.provider}`} onClick={() => regen.mutate(it.i)}><Wand2 className="h-3.5 w-3.5" /></button>}
                     </>}
                 </div>
-                {['failed', 'error'].includes(it.run_state) && it.run_id && <FailureEvidence runId={it.run_id} item={it} toLab={toLab || null} />}
+                {it.review && <ReviewPanel rv={it.review} />}
+                {it.autofix && <AutoFixPanel af={it.autofix} />}
+                {['failed', 'error'].includes(it.run_state) && it.run_id && <FailureEvidence runId={it.run_id} item={it} toLab={toLab || null}
+                  onRunWithWrites={() => runM.mutate({ only: [it.i], allow_writes: true })} />}
                 {it.error && <p className="px-8 pb-2 text-red-600">{it.error}</p>}
                 {it.repro && it.run_state === 'passed' && <p className="px-8 pb-1 text-green-700 dark:text-green-400"><b>Verdict: {reproVerdict(it.repro, 'passed')[1]}</b> — {reproVerdict(it.repro, 'passed')[2]}</p>}
                 {open[it.i] && (
                   <div className="px-8 pb-2 space-y-1">
+                    {it.run_id && !['queued', 'running'].includes(it.run_state) && <RunGallery runId={it.run_id} />}
                     {!['failed', 'error'].includes(it.run_state) && <ReproPanel repro={it.repro} />}
                     {it.path && <p className="font-mono text-gray-500">{it.path} <span className="font-sans">· run in the repo: <code>{it.run_cmd}</code></span></p>}
                     {it.explanation && <p className="text-gray-600 dark:text-slate-300">{it.explanation}</p>}
@@ -3373,10 +3420,23 @@ function scriptMode(script = '') {
 }
 function failKind(err = '') {
   const e = String(err)
+  if (/SESSION (REVOKED|IDLE|EXPIRED)|sessionEndReason=revoked/i.test(e))
+    return ['Session revoked', 'amber', 'Someone else signed in as the same QA account during the run (k1-ng-dev allows one session per user: flag identity.single-session), which signed this test out. Not a product failure: make sure nobody uses the QA account while tests run (give people their own accounts), then re-run.']
   if (/is not defined|is not a function|Cannot read prop|SyntaxError|TypeError|ReferenceError|Unexpected token/.test(e))
     return ['Script error', 'amber', 'The test code itself broke. This is NOT proof of a product bug; regenerate or fix the script.']
   if (/Login failed|No QA account|no Bearer token/i.test(e))
     return ['Sign-in / environment', 'amber', 'The run could not sign in or get an API token. Check the environment and the QA account.']
+  // The script's own verdict prefixes come first: only a message that STARTS with "BUG STILL REPRODUCES" is about the bug.
+  if (/^\s*SCRIPT:/i.test(e))
+    return ['Script error', 'amber', 'The test says its own check could not work (wrong selector, page or assumption). This is NOT proof of a product bug: regenerate the test, or fix the script.']
+  if (/SETUP:/i.test(e) && /\b(400|422)\b.{0,80}(validation|invalid|must |required|errors)/i.test(e))
+    return ['Script sent an invalid request', 'amber', 'The server rejected the request body the script sent while setting up (a validation error). The product was right; the script built the request wrong. Regenerate it: the generator now copies the payloads from the developer tests.']
+  if (/SETUP:/i.test(e) && /\b403\b/.test(e) && !/^\s*SETUP:.{0,200}(second (user|account)|scoped (test )?account)/i.test(e))
+    return ['Refused by a product rule', 'amber', 'The product refused a setup action with 403. Read the server message: it is often a business rule for every user (e.g. a root organisation is created only by provisioning), not a missing permission. The script must set up differently (e.g. create the organisation under the existing root).']
+  if (/^\s*SETUP:.{0,300}(second (user|account)|scoped (test )?account|another account)/i.test(e))
+    return ['Needs a second account', 'amber', 'This is a permission/visibility bug. The QA account is an administrator that sees everything, so it cannot show the bug either way. Nothing was proven: check it by hand with a user who lacks the permission, or get a scoped test account for k1-ng-dev.']
+  if (/^SETUP:|SETUP:|no .{0,60} found on k1-ng-dev|precondition/i.test(e) && !/^\s*BUG STILL REPRODUCES/.test(e))
+    return ['Test data missing', 'amber', 'The environment lacks data or a precondition the test needs (see the SETUP message). Not a product failure: add the data on k1-ng-dev, or allow writes so the test can create it.']
   if (/blockedByQaGuard|blocked/i.test(e))
     return ['Blocked write', 'amber', 'The run was read-only, so a write it needed was blocked. Re-run with writes allowed.']
   if (/Timeout|waiting for|exceeded/i.test(e))
@@ -3416,11 +3476,17 @@ function reproVerdict(repro, runState, ev) {
     return ['green', 'Fixed on k1-ng-dev', `The original reproduction no longer reproduces${st === 'deployed' ? ` on build ${sha}, which contains the fix` : ''}.`]
   if (!['failed', 'error'].includes(runState)) return null
   if (ev && ev.kind[0] === 'Script error') return ['amber', 'Test problem — not a verdict on the bug', 'The script itself broke before it could check the bug. Regenerate it.']
-  if (ev && ['Sign-in / environment', 'Blocked write'].includes(ev.kind[0])) return ['amber', 'Could not test', ev.kind[2]]
+  if (ev && ['Sign-in / environment', 'Blocked write', 'Test data missing', 'Session revoked', 'Needs a second account',
+             'Script sent an invalid request', 'Refused by a product rule'].includes(ev.kind[0])) return ['amber', 'Could not test', ev.kind[2]]
   if (st === 'no fix commit') return ['red', 'Still failing — and no fix commit found', 'No commit in the repo mentions this bug, so there is no traceable fix. Ask R&D which change fixed it before re-testing.']
   if (st.startsWith('not merged')) return ['red', 'Fix not merged — failure expected', `The fix exists only on a branch (${(repro.context.fix.commits.find(c => !c.on_deploy_branch)?.branches || []).join(', ') || 'unmerged'}), not on the deploy branch. It should not be in Inspection yet.`]
   if (st === 'merged, not deployed') return ['red', 'Fix not deployed — failure expected', `The fix is merged but not in the build on k1-ng-dev (${sha}). Re-test after the next deploy; moving it to Inspection was early.`]
   if (st === 'partly deployed') return ['amber', 'Only part of the fix is deployed', `Some fix commits are not in build ${sha}. Re-test after the next deploy.`]
+  // Only the script's bug check may conclude the bug is back: its message starts with BUG STILL REPRODUCES (skill L-010).
+  // Any other failure (a selector timeout, an expect without that prefix) is not evidence about the bug.
+  if (ev && !/^\s*BUG STILL REPRODUCES/i.test(ev.first?.error || ev.err || ''))
+    return ['amber', 'Inconclusive: the bug check itself did not fail',
+      `The run failed at "${ev.first?.name || 'a step'}" with a message that is not the bug check (${ev.kind[0]}). Look at the evidence or click Explain failure before opening a bug.`]
   if (st === 'deployed') return ['red', 'BUG STILL REPRODUCES with the fix deployed', `Build ${sha} contains every fix commit and the reported scenario still fails. This is evidence to reopen the bug.`]
   if (repro?.context?.fix?.stale_clone) return ['red', 'Still failing — fix merged, deployment cannot be checked',
     `k1-ng-dev runs build ${sha}, which the hub's copy of the repo does not have (its newest commit: ${repro.context.fix.clone_head}). The GitLab token in Settings cannot fetch (it needs read_repository / Code: Download). Replace it, refresh the hub and regenerate.`]
@@ -3461,6 +3527,126 @@ function ReproPanel({ repro }) {
     </section>)
 }
 
+// ---- What Playwright saw: every step of a run with its screenshot (passed runs too), big view on click
+// ---- Auto-fix & conclude: the debugger loop run by the hub (diagnose → fix the script → run again → conclusion)
+const CONCLUSION = {
+  PASS: ['PASS', 'bg-green-600', 'The test passed on k1-ng-dev.'],
+  NOT_REPRODUCED: ['NOT REPRODUCED: fixed', 'bg-green-600', 'The original bug no longer reproduces on the build.'],
+  BUG_REPRODUCES: ['BUG REPRODUCES', 'bg-red-600', 'The reproduction reached the bug check and the product still behaves wrongly.'],
+  FAIL: ['FAIL: product', 'bg-red-600', 'The product does not meet the checked behaviour.'],
+  CANNOT_TEST: ['CANNOT TEST', 'bg-amber-600', 'A precondition cannot be met here, so nothing was proven either way.'],
+  INCONCLUSIVE: ['INCONCLUSIVE', 'bg-gray-500', 'The loop could not reach a reliable answer.'],
+}
+const DECISION = { fix_script: ['script fixed', 'blue'], product_failure: ['product failure', 'red'], cannot_test: ['cannot test', 'amber'], inconclusive: ['inconclusive', 'gray'] }
+
+function ReviewPanel({ rv }) {
+  const [open, setOpen] = useState(false)
+  const f = rv.findings || []
+  return (
+    <div className="mt-2 rounded border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-900/10 p-2 text-xs">
+      <button className="flex items-center gap-1 font-medium text-indigo-800 dark:text-indigo-200" onClick={() => setOpen(o => !o)}>
+        <Wrench className="h-3 w-3" />Deep review before the first run: {rv.error ? `skipped (${rv.error.slice(0, 120)})` : rv.changed ? `${f.length} correction${f.length !== 1 ? 's' : ''} made` : 'the script was already right'}
+        {f.length > 0 && <span className="text-gray-500 font-normal">{open ? '· hide' : '· show'}</span>}</button>
+      {open && f.length > 0 && <ul className="mt-1 space-y-1">{f.map((x, k) => (
+        <li key={k}><b>{x.issue}</b> → {x.fix} <span className="text-gray-500">({x.source})</span></li>))}</ul>}
+    </div>)
+}
+
+function AutoFixPanel({ af }) {
+  const [open, setOpen] = useState({})
+  const c = af.conclusion
+  const [label, bg, meaning] = (c && CONCLUSION[c.result]) || []
+  const running = ['queued', 'running'].includes(af.state)
+  return (
+    <div className="mx-2 mb-2 border-2 border-indigo-300 dark:border-indigo-700 rounded p-2 space-y-1.5 bg-indigo-50/40 dark:bg-indigo-900/10">
+      <div className="flex flex-wrap items-center gap-2">
+        <Wrench className="h-4 w-4 text-indigo-600" />
+        <b className="flex-1">Auto-fix &amp; conclude <span className="font-normal text-gray-500">· debugger loop, up to {af.max} script fixes · started {ago(af.started_at)}</span></b>
+        {running && <span className="flex items-center gap-1 text-indigo-700 dark:text-indigo-300"><Loader2 className="h-3.5 w-3.5 animate-spin" />{af.phase}</span>}
+        {af.state === 'error' && <Pill tone="red">stopped: {af.error}</Pill>}
+      </div>
+      {c && (
+        <div className={`rounded text-white p-2 ${bg}`}>
+          <p className="text-base font-bold">{label} <span className="text-xs font-normal opacity-90">· {meaning}</span></p>
+          <p className="text-sm">{c.reason}</p>
+          {c.next_step && <p className="text-xs mt-0.5"><b>Next:</b> {c.next_step}</p>}
+          <p className="text-[11px] opacity-90 mt-0.5">{c.attempts} script fix{c.attempts === 1 ? '' : 'es'} · final run #{c.run_id}</p>
+        </div>)}
+      {!!c?.evidence?.length && <ul className="list-disc ml-5 space-y-0.5">{c.evidence.map((e, k) => <li key={k}>{e}</li>)}</ul>}
+      {!!af.attempts?.length && (
+        <div className="space-y-1">
+          <p className="font-medium text-gray-600 dark:text-slate-300">What the debugger did</p>
+          {af.attempts.map(a => {
+            const [dl, dt] = DECISION[a.decision] || [a.decision, 'gray']
+            return (
+              <div key={a.n} className="border rounded border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <b>Look {a.n}</b><span className="text-gray-500">run #{a.run_id}</span><Pill tone={dt}>{dl}</Pill>
+                  <span className="text-gray-500">confidence {Math.round((a.confidence || 0) * 100)}%</span>
+                  {a.lesson_id && <Pill tone="blue">lesson {a.lesson_id} proposed</Pill>}
+                  <button className="text-brand-600 hover:underline ml-auto" onClick={() => setOpen(o => ({ ...o, [a.n]: !o[a.n] }))}>{open[a.n] ? 'less' : 'evidence'}</button>
+                </div>
+                <p>{a.summary}</p>
+                {a.change && <p className="text-blue-700 dark:text-blue-300"><b>Changed in the script:</b> {a.change}</p>}
+                {open[a.n] && <>
+                  {a.root_cause && <p><span className="text-gray-500">Cause:</span> {a.root_cause}</p>}
+                  <ul className="list-disc ml-5">{(a.evidence || []).map((e, k) => <li key={k}>{e}</li>)}</ul>
+                </>}
+              </div>)
+          })}
+        </div>)}
+    </div>)
+}
+
+function RunGallery({ runId }) {
+  const q = useQuery({ queryKey: ['ng-lab-run', runId], queryFn: () => get(`/lab/runs/${runId}`), enabled: !!runId, staleTime: 30000 })
+  const [big, setBig] = useState(null)       // step index shown large
+  const d = q.data
+  if (!d) return <p className="text-gray-500 flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />loading the screens…</p>
+  const steps = d.result?.steps || []
+  const shotUrl = (n) => `${BASE_URL}/nextgen/lab/runs/${d.id}/shot/${n}`
+  if (!steps.length) return <p className="text-gray-500">Run #{d.id} recorded no steps{d.result?.error ? ` — ${d.result.error}` : ''}.</p>
+  const b = big != null ? steps[big] : null
+  // 'api' = the harness pictured the step's API calls; 'stale' = an older run whose step only called api(),
+  // so its screenshot is just the page left open in the browser, not evidence of the step
+  const calls = d.result?.apiCalls || []
+  const kindOf = (s, k) => s.kind === 'api' ? 'api' : s.kind ? 'ui'
+    : (k > 0 && steps[k - 1].url === s.url && calls.some(c => c.step === s.name)) ? 'stale' : 'ui'
+  const BADGE = { api: ['API calls', 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200'],
+                  stale: ['not evidence', 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'] }
+  return (
+    <section className="space-y-1.5">
+      <p className="font-semibold">Playwright screens — run #{d.id} <span className="font-normal text-gray-500">· {steps.filter(s => s.ok).length}/{steps.length} steps ok · Chromium on {d.env_url} · click a screen to enlarge</span></p>
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {steps.map((s, k) => (
+          <button key={k} onClick={() => setBig(k)} title={`${s.name}${s.error ? `\n${s.error}` : ''}`}
+                  className={`shrink-0 w-44 text-left rounded border-2 ${big === k ? 'border-brand-500' : s.ok ? 'border-green-300 dark:border-green-800' : 'border-red-400'} bg-white dark:bg-slate-900`}>
+            {s.shot ? <img src={shotUrl(s.shot)} alt={s.name} loading="lazy" className="w-full h-24 object-cover object-top rounded-t" />
+                    : <div className="h-24 flex items-center justify-center text-gray-400">no screenshot</div>}
+            <p className={`px-1 py-0.5 text-[10px] leading-tight line-clamp-2 ${s.ok ? '' : 'text-red-700 dark:text-red-300 font-medium'}`}>
+              {BADGE[kindOf(s, k)] && <span className={`mr-1 px-1 rounded ${BADGE[kindOf(s, k)][1]}`}>{BADGE[kindOf(s, k)][0]}</span>}
+              {s.ok ? '✓' : '✗'} {k + 1}. {s.name}</p>
+          </button>))}
+      </div>
+      {b && (
+        <div className="border rounded border-gray-200 dark:border-slate-700 p-2 space-y-1">
+          <div className="flex items-center gap-2">
+            <button className="btn-secondary text-[11px] px-2 py-0.5" disabled={big === 0} onClick={() => setBig(big - 1)}>‹ prev</button>
+            <b className={`flex-1 ${b.ok ? '' : 'text-red-700 dark:text-red-300'}`}>{b.ok ? '✓' : '✗'} Step {big + 1}/{steps.length}: {b.name}</b>
+            <span className="text-gray-400">{b.ms} ms</span>
+            <button className="btn-secondary text-[11px] px-2 py-0.5" disabled={big === steps.length - 1} onClick={() => setBig(big + 1)}>next ›</button>
+            <button onClick={() => setBig(null)}><X className="h-4 w-4" /></button>
+          </div>
+          {b.url && <p className="font-mono text-[11px] text-gray-500 break-all">{b.url}</p>}
+          {b.error && <p className="text-red-700 dark:text-red-300">{b.error}</p>}
+          {kindOf(b, big) === 'api' && <p className="text-blue-700 dark:text-blue-300">API-only step: the browser was not used, so this picture shows the API calls the step made and what the server answered.</p>}
+          {kindOf(b, big) === 'stale' && <p className="text-amber-700 dark:text-amber-300">This step only called the API and never used the browser. The screenshot shows the page left open from an earlier step, so it is not evidence. The proof is in the API calls under "Show what it did &amp; the proof". New runs picture the calls instead.</p>}
+          {b.shot ? <a href={shotUrl(b.shot)} target="_blank" rel="noreferrer"><img src={shotUrl(b.shot)} alt={b.name} className="w-full max-w-5xl rounded border border-gray-300 dark:border-slate-600" /></a>
+                  : <p className="text-gray-500">No screenshot for this step.</p>}
+        </div>)}
+    </section>)
+}
+
 function ApiCallRow({ c, hot }) {
   const [o, setO] = useState(false)
   return (
@@ -3478,7 +3664,7 @@ function ApiCallRow({ c, hot }) {
     </div>)
 }
 
-function FailureEvidence({ runId, item, defaultOpen = false, toLab }) {
+function FailureEvidence({ runId, item, defaultOpen = false, toLab, onRunWithWrites }) {
   const q = useQuery({ queryKey: ['ng-lab-run', runId], queryFn: () => get(`/lab/runs/${runId}`), enabled: !!runId, staleTime: 30000 })
   const [open, setOpen] = useState(defaultOpen)
   const d = q.data
@@ -3508,6 +3694,15 @@ function FailureEvidence({ runId, item, defaultOpen = false, toLab }) {
           ? <p className="text-red-700 dark:text-red-300">✗ Failed at <b>“{ev.first.name}”</b>{ev.first.test ? ` (check ${ev.first.test})` : ''}: {ev.first.error}</p>
           : <p className="text-red-700 dark:text-red-300">✗ {ev.res.error || 'The run failed outside a step'}</p>}
         <p className="text-gray-500">{kHelp}</p>
+        {kLabel === 'Blocked write' && onRunWithWrites && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="text-[11px] px-2 py-0.5 rounded text-white bg-amber-600 hover:bg-amber-700 flex items-center gap-1"
+                    onClick={() => window.confirm(`Run "${item?.title || 'this test'}" again WITH writes on k1-ng-dev?\n\n`
+                      + `Writes it will send (blocked last time):\n${(ev.res.blockedWrites || []).slice(0, 6).map(w => '• ' + w.slice(0, 140)).join('\n') || '• (see the proof)'}\n\n`
+                      + `Data it creates is named QA-HUB … and deleted in its Cleanup step. Only this test runs with writes; the rest of the plan stays read-only.`) && onRunWithWrites()}>
+              <Play className="h-3 w-3" />Run again with writes allowed</button>
+            <span className="text-gray-500">only this test · the plan stays read-only</span>
+          </div>)}
         <button className="text-brand-600 hover:underline flex items-center gap-1" onClick={() => setOpen(!open)}>
           <ChevronRight className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`} />{open ? 'Hide' : 'Show'} what it did & the proof</button>
       </div>
@@ -3546,6 +3741,9 @@ function FailureEvidence({ runId, item, defaultOpen = false, toLab }) {
                 ? ev.proof.length > 0 && <div><span className="text-gray-500">API calls {ev.first && ev.proof.some(c => c.step === ev.first.name) ? `in the failing step` : 'around the failure'} (click for request / response)</span>
                     <div className="border rounded border-gray-200 dark:border-slate-700 mt-0.5">{ev.proof.map((c, k) => <ApiCallRow key={k} c={c} hot={c.s >= 400 && !c.blocked} />)}</div></div>
                 : <p className="text-gray-500 italic">This run is older than API-call recording; run it again to capture request/response proof.</p>}
+              {!!(ev.res.sessionEvents || []).length && <div className="border border-amber-300 rounded p-1.5 bg-amber-50 dark:bg-amber-900/20">
+                <span className="font-medium text-amber-800 dark:text-amber-300">The QA account was signed out {ev.res.sessionEvents.length}× during this run (another sign-in as the same account); the test signed in again and went on</span>
+                <ul className="font-mono text-[11px]">{ev.res.sessionEvents.map((x, k) => <li key={k}>{x.at.slice(11, 19)} · {x.reason} · {x.where}{x.step ? ` · step “${x.step}”` : ''}</li>)}</ul></div>}
               {!!(ev.res.failedRequests || []).length && <div><span className="text-gray-500">failed API calls seen in the browser</span>
                 <ul className="font-mono text-[11px] text-orange-700">{[...new Set(ev.res.failedRequests)].slice(0, 8).map(r => <li key={r}>{r}</li>)}</ul></div>}
               {!!(ev.res.blockedWrites || []).length && <div><span className="text-gray-500">writes blocked by read-only mode</span>
@@ -3567,6 +3765,7 @@ function FailureEvidence({ runId, item, defaultOpen = false, toLab }) {
               {s.ok ? '✓' : '✗'} {s.name} <span className="text-gray-400">{s.ms}ms</span>
               {s.shot && <a className="text-brand-600 ml-1" href={`${BASE_URL}/nextgen/lab/runs/${d.id}/shot/${s.shot}`} target="_blank" rel="noreferrer">screenshot</a>}</li>)}</ol></details>}
         </section>
+        <RunGallery runId={d.id} />
         {toLab !== undefined && <FailureExplanation run={d} onApplyScript={(s) => toLab?.({ name: d.name, script: s, issue_key: d.issue_key || '' })} />}
       </div>}
     </div>)
@@ -3730,6 +3929,117 @@ function EpicClosePanel({ epic, allPassed, busy, failed, notRun, notReady, plan,
       {!opts.length && st.data && <p className="text-xs text-gray-500 mt-1">Jira offers no transitions for you on this epic.</p>}
     </div>
   )
+}
+
+// ---------------------------------------------------------------- Debugger skill: the method + lessons learned
+const LESSON_TONE = { session: 'red', build: 'purple', contract: 'blue', data: 'amber', permissions: 'amber', harness: 'gray',
+                      'repro-logic': 'green', evidence: 'blue', repo: 'purple' }
+
+function LessonCard({ l, onStatus, onDelete, busy }) {
+  return (
+    <div className={`border rounded p-2 space-y-0.5 ${l.status === 'proposed' ? 'border-blue-300 dark:border-blue-700 bg-blue-50/50 dark:bg-blue-900/10' : l.status === 'rejected' ? 'opacity-60 border-gray-200 dark:border-slate-700' : 'border-gray-200 dark:border-slate-700'}`}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-mono text-[11px] text-gray-500">{l.id}</span>
+        <Pill tone={LESSON_TONE[l.category] || 'gray'}>{l.category}</Pill>
+        <b className="flex-1">{l.title}</b>
+        {l.origin !== 'repo' && <Pill tone={l.status === 'accepted' ? 'green' : l.status === 'proposed' ? 'blue' : 'gray'}>{l.status}{l.origin === 'explain' ? ' · from Explain failure' : ' · added by hand'}</Pill>}
+        {l.origin !== 'repo' && l.status !== 'accepted' && <button className="btn-primary text-[11px] px-2 py-0.5" disabled={busy} onClick={() => onStatus(l.id, 'accepted')}>Accept</button>}
+        {l.origin !== 'repo' && l.status === 'proposed' && <button className="btn-secondary text-[11px] px-2 py-0.5" disabled={busy} onClick={() => onStatus(l.id, 'rejected')}>Reject</button>}
+        {l.origin !== 'repo' && l.status === 'accepted' && <button className="btn-secondary text-[11px] px-2 py-0.5" disabled={busy} onClick={() => onStatus(l.id, 'proposed')}>Un-accept</button>}
+        {l.origin !== 'repo' && <button title="Delete" disabled={busy} onClick={() => window.confirm(`Delete lesson ${l.id}?`) && onDelete(l.id)}><Trash2 className="h-3.5 w-3.5 text-gray-400 hover:text-red-500" /></button>}
+      </div>
+      {l.symptom && <p><span className="text-gray-500">Symptom:</span> {l.symptom}</p>}
+      {l.cause && <p><span className="text-gray-500">Cause:</span> {l.cause}</p>}
+      <p><span className="text-gray-500">Rule:</span> <b className="font-medium">{l.rule}</b></p>
+      {l.source && <p className="text-gray-500">Source: {l.source}</p>}
+    </div>)
+}
+
+function DebuggerSkill() {
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['ng-skill'], queryFn: () => get('/debugger-skill') })
+  const [cat, setCat] = useState('')
+  const [text, setText] = useState('')
+  const [showBody, setShowBody] = useState(false)
+  const [form, setForm] = useState(null)
+  const [exported, setExported] = useState(null)
+  const done = () => qc.invalidateQueries({ queryKey: ['ng-skill'] })
+  const status = useMutation({ mutationFn: ({ id, s }) => api.patch(`/debugger-skill/lessons/${id}`, { status: s }).then(r => r.data), onSuccess: done })
+  const del = useMutation({ mutationFn: (id) => api.delete(`/debugger-skill/lessons/${id}`).then(r => r.data), onSuccess: done })
+  const add = useMutation({ mutationFn: (b) => post('/debugger-skill/lessons', b), onSuccess: () => { setForm(null); done() } })
+  const exp = useMutation({ mutationFn: () => get('/debugger-skill/export'), onSuccess: setExported })
+  const d = q.data
+  if (q.isLoading) return <p className="text-gray-500 flex items-center gap-1"><Loader2 className="h-4 w-4 animate-spin" />loading the skill…</p>
+  if (!d) return <ErrorBox error={q.error} />
+  const busy = status.isPending || del.isPending
+  const proposed = d.runtime_lessons.filter(l => l.status === 'proposed')
+  const all = [...d.repo_lessons, ...d.runtime_lessons.filter(l => l.status !== 'proposed')]
+  const t = text.trim().toLowerCase()
+  const shown = all.filter(l => (!cat || l.category === cat) && (!t || JSON.stringify(l).toLowerCase().includes(t)))
+  const onStatus = (id, s) => status.mutate({ id, s })
+  return (
+    <div className="space-y-4 text-xs">
+      <Card title={`Skill: nextgen-debugger v${d.version}`} icon={Bug}
+            right={<div className="flex gap-2">
+              <a className="btn-secondary text-xs" href={`${BASE_URL}/nextgen/debugger-skill/prompt`} target="_blank" rel="noreferrer">What the AI gets</a>
+              <button className="btn-secondary text-xs" disabled={exp.isPending} onClick={() => exp.mutate()}>Export accepted lessons</button>
+            </div>}>
+        <p className="text-sm">{d.description}</p>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mt-3">
+          <Stat label="Lessons in the repo" value={d.counts.repo} sub="LESSONS.md" />
+          <Stat label="Learned here, accepted" value={d.counts.accepted} sub="in every prompt" />
+          <Stat label="Waiting for you" value={d.counts.proposed} tone={d.counts.proposed ? 'warn' : undefined} sub="from Explain failure" />
+          <Stat label="Rejected" value={d.counts.rejected} />
+          <Stat label="Prompt size" value={`${Math.round(d.prompt_chars / 1000)}k`} sub="characters" />
+        </div>
+        <p className="text-gray-500 mt-2">Used by: Epic QA bug reproduction and ported tests, Playwright Lab scripts, Explain failure, and Version Validation (NextGen).
+          Explain failure proposes a lesson whenever a failure was the test's, the data's or the environment's fault. Accepted lessons go into every prompt at once.
+          Export them to fold them into the repo's LESSONS.md.</p>
+        <button className="text-brand-600 hover:underline mt-1 flex items-center gap-1" onClick={() => setShowBody(!showBody)}>
+          {showBody ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}The method (SKILL.md)</button>
+        {showBody && <pre className="whitespace-pre-wrap bg-gray-50 dark:bg-slate-900 rounded p-3 mt-1 border border-gray-200 dark:border-slate-700 max-h-[32rem] overflow-auto">{d.body}</pre>}
+        {exported != null && (
+          <div className="mt-2 space-y-1">
+            <div className="flex items-center gap-2"><b className="flex-1">Accepted runtime lessons in LESSONS.md format</b>
+              <button className="btn-secondary text-[11px] px-2 py-0.5" onClick={() => navigator.clipboard.writeText(exported)}><Copy className="inline h-3 w-3 mr-1" />Copy</button>
+              <button onClick={() => setExported(null)}><X className="h-4 w-4" /></button></div>
+            <pre className="whitespace-pre-wrap bg-gray-50 dark:bg-slate-900 rounded p-2 border border-gray-200 dark:border-slate-700 max-h-80 overflow-auto">{exported}</pre>
+          </div>)}
+      </Card>
+
+      {!!proposed.length && (
+        <Card title={`Proposed lessons (${proposed.length})`} icon={Sparkles}>
+          <p className="text-gray-500 mb-2">Explain failure found these. Accept a lesson to teach it to every future generation and diagnosis; reject it if it is wrong or too specific.</p>
+          <div className="space-y-2">{proposed.map(l => <LessonCard key={l.id} l={l} busy={busy} onStatus={onStatus} onDelete={id => del.mutate(id)} />)}</div>
+        </Card>)}
+      <ErrorBox error={status.error || del.error} />
+
+      <Card title={`Lessons (${shown.length}/${all.length})`} icon={BookOpen}
+            right={<button className="btn-primary text-xs flex items-center gap-1" onClick={() => setForm(form ? null : { category: 'repro-logic', title: '', symptom: '', cause: '', rule: '', source: '' })}><Plus className="h-3 w-3" />Add a lesson</button>}>
+        {form && (
+          <div className="border rounded p-2 mb-3 space-y-1.5 border-brand-300 dark:border-brand-700">
+            <div className="flex gap-2">
+              <select className="input text-xs w-40" value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>
+                {d.categories.map(c => <option key={c}>{c}</option>)}</select>
+              <input className="input text-xs flex-1" placeholder="Title: the failure in one line" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
+            </div>
+            {['symptom', 'cause', 'rule', 'source'].map(k => (
+              <textarea key={k} rows={k === 'source' ? 1 : 2} className="input text-xs w-full" placeholder={{ symptom: 'Symptom: what the run showed', cause: 'Cause: why it really happened', rule: 'Rule: what the debugger must do next time (required)', source: 'Source: ticket / run' }[k]}
+                        value={form[k]} onChange={e => setForm({ ...form, [k]: e.target.value })} />))}
+            <div className="flex gap-2">
+              <button className="btn-primary text-xs" disabled={add.isPending || !form.title.trim() || !form.rule.trim()} onClick={() => add.mutate(form)}>Save (accepted)</button>
+              <button className="btn-secondary text-xs" onClick={() => setForm(null)}>Cancel</button>
+            </div>
+            <ErrorBox error={add.error} />
+          </div>)}
+        <div className="flex flex-wrap gap-2 mb-2">
+          <input className="input text-xs w-64" placeholder="Search lessons…" value={text} onChange={e => setText(e.target.value)} />
+          <button className={`text-[11px] px-2 py-0.5 rounded ${!cat ? 'bg-brand-600 text-white' : 'btn-secondary'}`} onClick={() => setCat('')}>all</button>
+          {d.categories.map(c => <button key={c} className={`text-[11px] px-2 py-0.5 rounded ${cat === c ? 'bg-brand-600 text-white' : 'btn-secondary'}`} onClick={() => setCat(c)}>{c}</button>)}
+        </div>
+        <div className="space-y-2">{shown.map(l => <LessonCard key={l.id} l={l} busy={busy} onStatus={onStatus} onDelete={id => del.mutate(id)} />)}</div>
+      </Card>
+    </div>)
 }
 
 function GeneratedTests({ jiraBase, toLab, batchId }) {

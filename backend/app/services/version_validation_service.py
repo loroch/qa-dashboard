@@ -160,6 +160,9 @@ QA-VALIDATION ADAPTATION OF THE SKILLS (applies over the skill text):
             parts.append(f"=== FRAMEWORK SKILL: {s} ===\n{sk['body']}")
     if fw.get("policy"):
         parts.append(f"=== POLICY: Confidence and escalation ===\n{fw['policy']}")
+    if _product(product) == "nextgen" and ("debugger" in skill_names or "tester" in skill_names):
+        from app.services.nextgen_debugger_skill import prompt_block   # K1-NG adaptation + lessons learned
+        parts.append(prompt_block())
     return "\n\n".join(parts)
 
 

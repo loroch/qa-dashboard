@@ -25,6 +25,7 @@ from app.config import get_settings
 from app.services.env_validation_service import AI_MODEL
 from app.services.nextgen_hub_service import KEY_RE, SNAPSHOT_KEY, env_up, get_nextgen_hub_service
 from app.services.nextgen_lab_service import DEFAULT_ROUTES
+from app.services.nextgen_debugger_skill import LESSON_SCHEMA, prompt_block as debugger_skill_block
 
 logger = logging.getLogger(__name__)
 
@@ -55,20 +56,51 @@ TEST_SCHEMA = {
 }
 
 
-async def _claude(prompt, schema: dict, max_tokens: int = 12000) -> dict:
-    """prompt: a string, or a list of content blocks (text + images)."""
+DEEP_EFFORT = "xhigh"      # "deep" calls: writing a test script and diagnosing a failure
+
+
+async def _claude(prompt, schema: dict, max_tokens: int = 12000, effort: Optional[str] = None) -> dict:
+    """prompt: a string, or a list of content blocks (text + images). effort: deep calls think adaptively at this
+    effort (output_config.effort sits next to the JSON-schema format); the text block is read by type below."""
     s = get_settings()
     if not s.anthropic_api_key:
         raise ValueError("ANTHROPIC_API_KEY is not set")
     client = anthropic.AsyncAnthropic(api_key=s.anthropic_api_key)
-    msg = await client.messages.create(model=AI_MODEL, max_tokens=max_tokens,
-                                       output_config={"format": {"type": "json_schema", "schema": schema}},
-                                       messages=[{"role": "user", "content": prompt}])
+    oc = {"format": {"type": "json_schema", "schema": schema}}
+    kw = dict(model=AI_MODEL, max_tokens=max_tokens, output_config=oc, messages=[{"role": "user", "content": prompt}])
+    if effort:
+        oc["effort"] = effort
+        kw["thinking"] = {"type": "adaptive"}
+    if max_tokens > 16000:      # long answers (big ported test files) must stream, or the SDK refuses / times out
+        async with client.messages.stream(**kw) as stream:
+            msg = await stream.get_final_message()
+    else:
+        msg = await client.messages.create(**kw)
     if msg.stop_reason == "refusal":
         raise RuntimeError("The model declined this request")
     if msg.stop_reason == "max_tokens":
         raise RuntimeError("The answer was cut off (max_tokens)")
     return json.loads(next((b.text for b in msg.content if getattr(b, "type", "") == "text"), "{}"))
+
+
+COMPACT_RETRY = ("\n\nIMPORTANT — your previous answer was too long and was cut off. Write a COMPACT version: shared helpers "
+                 "at the top, no repeated boilerplate, short log lines, at most 10 steps covering the most important "
+                 "criteria (or the reproduction itself); list every criterion you left out in manual_checks. "
+                 "Stay under ~250 lines of script.")
+
+
+async def _claude_script(prompt, schema: dict, max_tokens: int = 64000, effort: Optional[str] = DEEP_EFFORT) -> dict:
+    """A script-writing / diagnosing call: deep (adaptive thinking at DEEP_EFFORT), a large streamed budget that leaves
+    room for the thinking, and one compact retry if the answer is still cut off."""
+    try:
+        return await _claude(prompt, schema, max_tokens=max_tokens, effort=effort)
+    except RuntimeError as exc:
+        if "max_tokens" not in str(exc):
+            raise
+        logger.warning("script answer cut off at %s tokens: retrying compact", max_tokens)
+        if isinstance(prompt, list):
+            return await _claude(prompt + [{"type": "text", "text": COMPACT_RETRY}], schema, max_tokens=max_tokens, effort=effort)
+        return await _claude(prompt + COMPACT_RETRY, schema, max_tokens=max_tokens, effort=effort)
 
 
 def _json_from_text(text: str) -> dict:
@@ -102,13 +134,157 @@ async def _grok(cfg: dict, prompt: str, schema: dict, system: str = "You are a s
     return _json_from_text(content)
 
 
+def _api_contract_lines(spec: dict) -> str:
+    """One line per API operation: METHOD /path, its JSON body fields (required marked *) and query parameters, so a
+    generated test sends what the API really expects (e.g. POST /roles needs organisationId) instead of guessing."""
+    comps = (spec.get("components") or {}).get("schemas") or {}
+
+    def res(s, d=0):
+        while isinstance(s, dict) and "$ref" in s and d < 5:
+            s, d = comps.get(s["$ref"].rsplit("/", 1)[-1], {}), d + 1
+        if isinstance(s, dict) and s.get("allOf"):      # merge allOf parts
+            m = {"properties": {}, "required": []}
+            for part in s["allOf"]:
+                p = res(part, d + 1)
+                m["properties"].update(p.get("properties") or {}); m["required"] += p.get("required") or []
+            return m
+        return s if isinstance(s, dict) else {}
+
+    def obj_of(v):                     # oneOf/anyOf: take the first object variant
+        v = res(v)
+        for k in ("oneOf", "anyOf"):
+            if v.get(k):
+                for part in v[k]:
+                    p = res(part)
+                    if p.get("properties") or p.get("type") == "array":
+                        return p
+        return v
+
+    def typ(v, depth=0, n=8, req_mark=True):
+        v = obj_of(v)
+        if "enum" in v:
+            return "|".join(map(str, v["enum"][:6])) + ("|…" if len(v["enum"]) > 6 else "")
+        if v.get("type") == "array":
+            it = obj_of(v.get("items") or {})
+            return (typ(it, depth, n, req_mark) if it.get("properties") and depth < 2 else (it.get("type") or "obj")) + "[]"
+        if v.get("properties"):        # nested objects: show their field names (the real ones, e.g. cameraId, not id)
+            if depth >= 2:
+                return "obj"
+            props, req = v["properties"], set(v.get("required") or [])
+            # identifiers first (cameraId, tourId…), so the field limit never hides them
+            props = dict(sorted(props.items(), key=lambda kv: not (kv[0] == "id" or kv[0].endswith("Id"))))
+            inner = [f"{k}{'*' if req_mark and k in req else ''}" + (f":{typ(p, depth + 1, 6, req_mark)}" if depth < 1 and _nested(p) else "")
+                     for k, p in list(props.items())[:n]]
+            return "{" + ",".join(inner) + (",…" if len(props) > n else "") + "}"
+        return v.get("type") or "?"
+
+    def _nested(p):
+        p = obj_of(p)
+        return bool(p.get("properties") or p.get("enum") or
+                    (p.get("type") == "array" and obj_of(p.get("items") or {}).get("properties")))
+
+    def response(op):
+        for code, r in sorted((op.get("responses") or {}).items()):
+            if str(code).startswith("2") and isinstance(r, dict):
+                s = (((r.get("content") or {}).get("application/json") or {}).get("schema"))
+                if s:
+                    t = typ(s, 0, 12, req_mark=False)
+                    return t if t.startswith("{") or t.endswith("[]") else ""
+        return ""
+
+    lines = []
+    for pth, ops in (spec.get("paths") or {}).items():
+        for m, op in ops.items():
+            if m not in ("get", "post", "put", "patch", "delete") or not isinstance(op, dict):
+                continue
+            line = f"{m.upper()} {pth}"
+            body = res((((op.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema") or {})
+            props, req = body.get("properties") or {}, set(body.get("required") or [])
+            if props:
+                fields = [f"{k}{'*' if k in req else ''}:{typ(v)}" for k, v in list(props.items())[:14]]
+                line += " body{" + ", ".join(fields) + (", …" if len(props) > 14 else "") + "}"
+            q = [f"{p['name']}{'*' if p.get('required') else ''}" for p in op.get("parameters") or []
+                 if isinstance(p, dict) and p.get("in") == "query"]
+            if q:
+                line += " ?" + ",".join(q[:12])
+            out = response(op)
+            if out:
+                line += " → " + out
+            lines.append(line)
+    return "\n".join(lines)
+
+
+WEB_APP = "platform/apps/web/src/app/"
+
+
+def _web_route_lines(read) -> list[str]:
+    """The K1-NG web app's real page URLs, from its Angular route files (app.routes.ts and every loadChildren file).
+    read(path) returns a file's text at the build's ref. A brace-depth walk: each object that holds `path:` is a route,
+    its URL is the join of the enclosing routes' paths; `loadChildren: () => import('…')` continues in that file."""
+    import posixpath
+    out, seen = [], set()
+
+    def strip(t):
+        t = re.sub(r"/\*.*?\*/", "", t, flags=re.S)
+        return re.sub(r"(?m)^\s*//.*$|(?<=[,;{}\s])//[^\n]*", "", t)
+
+    def walk(path, prefix, depth=0):
+        if path in seen or depth > 4:
+            return
+        seen.add(path)
+        try:
+            text = strip(read(path))
+        except Exception:
+            return
+        stack = []          # one frame per open '{': {'path': str|None, 'redir': str|None, 'load': str|None, 'pre': str}
+        for m in re.finditer(r"\{|\}|path:\s*'([^']*)'|redirectTo:\s*'([^']*)'|loadChildren:\s*\(\)\s*=>\s*import\(\s*'([^']+)'", text):
+            tok = m.group(0)
+            if tok == "{":
+                parent = next((f for f in reversed(stack) if f["path"] is not None), None)
+                stack.append({"path": None, "redir": None, "load": None,
+                              "pre": (parent["full"] if parent else prefix)})
+            elif tok == "}":
+                if not stack:
+                    continue
+                f = stack.pop()
+                if f["path"] is None:
+                    continue
+                if f["redir"] is not None:
+                    tgt = f["redir"] if f["redir"].startswith("/") else posixpath.normpath(posixpath.join(f["pre"], f["redir"])) if f["redir"] else f["pre"]
+                    if f["path"] not in ("", "**"):
+                        out.append(f"{f['full'] or '/'}  → redirects to {tgt if tgt.startswith('/') else '/' + tgt}")
+                elif f["load"]:
+                    rel = f["load"]
+                    target = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel)) + ".ts"
+                    walk(target, f["full"], depth + 1)
+                    out.append(f"{f['full'] or '/'}")
+                elif f["path"] not in ("", "**"):
+                    out.append(f"{f['full']}")
+            elif m.group(1) is not None and stack and stack[-1]["path"] is None:
+                f = stack[-1]
+                f["path"] = m.group(1)
+                f["full"] = (f["pre"].rstrip("/") + "/" + m.group(1)).rstrip("/") if m.group(1) else f["pre"]
+            elif m.group(2) is not None and stack:
+                stack[-1]["redir"] = m.group(2)
+            elif m.group(3) is not None and stack:
+                stack[-1]["load"] = m.group(3)
+
+    walk(WEB_APP + "app.routes.ts", "")
+    uniq = []
+    for ln in out:
+        ln = ln if ln.startswith("/") else "/" + ln
+        if ln not in uniq:
+            uniq.append(ln)
+    return sorted(uniq)
+
+
 _LAB_BODY_HELP = """a version of the same check for the dashboard's Playwright Lab, which runs it on the dev environment.
             It is the BODY of an async function (no imports, no browser launch) with: page, context, login() (signs in
             as the QA account; call it first), open(route) (navigate + wait for render; NEVER wait for 'networkidle'),
             step(name, async fn) (named, timed, screenshotted; throws on failure), expect.visible(selector),
             expect.text(words), expect.ok(cond, msg), log(...), CFG.url. For API checks call
             api(method, path, body?) after login() — e.g. await api('GET', '/users?limit=50') — it adds the signed-in
-            Bearer token (a bare page.request gets 401) and returns {status, ok, headers, body}; path is under /api/v1. Read-only unless the test must create data — then name it 'QA-HUB <timestamp>' and delete it
+            Bearer token (a bare page.request gets 401) and returns {status, ok, headers, body}; path is under /api/v1. whoami() returns {userId, tenantId, email} of the QA account. Read-only unless the test must create data — then name it 'QA-HUB <timestamp>' and delete it
             in a final step."""
 
 
@@ -504,6 +680,8 @@ The body runs inside an async function. Available (do not import, do not launch 
   expect.visible(selector), expect.text(words), expect.ok(condition, message)
   api(method, path, body?) authenticated K1-NG API call after login(), path under /api/v1 (e.g. api('GET', '/users'))
                            → {{status, ok, headers, body}}; never use page.request directly (no token → 401)
+  whoami()                 → {userId, tenantId, email} of the signed-in QA account (e.g. to place it in a test
+                           organisation with POST /users/{userId}/organisations, and take it out in Cleanup)
   log(...)                 console line
   CFG.url                  environment base URL (no trailing slash); main routes: {', '.join(DEFAULT_ROUTES)}
 
@@ -526,42 +704,94 @@ Keep it under 200 lines. Read-only checks unless a ticket is about creating data
         return data
 
     # ------------------------------------------------------------------
-    async def api_catalog(self) -> str:
+    async def api_catalog(self, ref: Optional[str] = None) -> str:
         """The real K1-NG API routes (METHOD /path, under /api/v1) from the repo's generated openapi.json on the deployed
         branch, so generated tests call routes that exist instead of guessing. Cached 30 min; '' when unavailable."""
         from app.services.nextgen_hub_service import _git
-        hit = getattr(self, "_api_cat", None)
+        cats = getattr(self, "_api_cats", None)
+        if cats is None:
+            cats = self._api_cats = {}
+        hit = cats.get(ref)
         if hit and (datetime.now(timezone.utc) - hit[0]).total_seconds() < 1800:
             return hit[1]
         text = ""
         try:
             cfg = await self.hub.get_config(reveal=True)
             repo = self.hub._repo_dir(cfg)
-            ref = f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
+            ref = ref or f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
             raw = await asyncio.to_thread(_git, repo, "show", f"{ref}:platform/apps/api/openapi.json", timeout=60)
-            paths = json.loads(raw).get("paths") or {}
-            text = "\n".join(f"{m.upper()} {pth}" for pth, ops in paths.items() for m in ops
-                             if m in ("get", "post", "put", "patch", "delete"))
+            text = _api_contract_lines(json.loads(raw))
         except Exception as exc:
             logger.warning("API catalog unavailable: %s", exc)
-        self._api_cat = (datetime.now(timezone.utc), text)
+        cats[ref] = (datetime.now(timezone.utc), text)
         return text
 
-    async def api_block(self) -> str:
-        cat = await self.api_catalog()
-        return (f"\nREAL API ROUTES of this build (from the repo's openapi.json; api() paths are relative to /api/v1). "
-                f"Call ONLY these — never guess a path:\n{cat}\n") if cat else ""
+    async def web_routes(self, ref: Optional[str] = None) -> str:
+        """The web app's real page URLs on the build (from its Angular route files). Cached 30 min; '' when unavailable."""
+        from app.services.nextgen_hub_service import _git
+        cache = getattr(self, "_web_routes", None)
+        if cache is None:
+            cache = self._web_routes = {}
+        hit = cache.get(ref)
+        if hit and (datetime.now(timezone.utc) - hit[0]).total_seconds() < 1800:
+            return hit[1]
+        text = ""
+        try:
+            cfg = await self.hub.get_config(reveal=True)
+            repo = self.hub._repo_dir(cfg)
+            r = ref or f"origin/{cfg['repo'].get('deploy_branch') or 'develop'}"
+            files = {}
+            for p in (await asyncio.to_thread(_git, repo, "ls-tree", "-r", "--name-only", r, "--", WEB_APP, timeout=60)).splitlines():
+                if p.endswith(".routes.ts"):
+                    files[p] = None
+
+            def read(p):
+                if p not in files:
+                    raise FileNotFoundError(p)
+                if files[p] is None:
+                    files[p] = _git(repo, "show", f"{r}:{p}", timeout=30)
+                return files[p]
+            text = "\n".join(await asyncio.to_thread(_web_route_lines, read))
+        except Exception as exc:
+            logger.warning("web routes unavailable: %s", exc)
+        cache[ref] = (datetime.now(timezone.utc), text)
+        return text
+
+    async def api_block(self, ref: Optional[str] = None) -> str:
+        if ref is None:     # default: the build that runs on the environment, when the clone has it
+            from app.services.nextgen_epic_qa_service import get_nextgen_epic_qa_service
+            try:
+                ref = (await get_nextgen_epic_qa_service().code_ref())["ref"]
+            except Exception:
+                ref = None
+        cat = await self.api_catalog(ref)
+        web = await self.web_routes(ref)
+        api_part = (f"\nREAL API ROUTES of this build (from the repo's openapi.json; api() paths are relative to /api/v1). "
+                    f"Call ONLY these — never guess a path. body{{…}} lists the JSON fields (* = required: always send them, "
+                    f"e.g. read an id such as organisationId from a GET first); ?a,b lists query parameters you can filter by; "
+                    f"→ {{…}} is the RESPONSE shape — read ids and fields by exactly these names (e.g. cameraId, tourId; "
+                    f"there is often NO plain 'id'), and use only the listed enum values (a|b):\n{cat}\n") if cat else ""
+        web_part = (f"\nREAL WEB PAGES of this build (from the web app's Angular routes) — open(route) ONLY these URLs. "
+                    f"Page URLs are NOT the API paths: the API says /organisations, the page is /settings/organizations. "
+                    f"An unknown URL silently redirects to /overview, so a wrong route looks like a missing button:\n{web}\n") if web else ""
+        return api_part + web_part
 
     async def lab_script(self, issue_key: str, provider: str = "claude") -> dict:
         d = await self.hub.issue_detail(issue_key)
         ux = self.hub.ux_context(d["key"])
         ux_block = (f"\nUX REFERENCE — the agreed acceptance criteria and surface states (one step per AC you can check "
                     f"in the UI, named with its AC id):\n{ux[:10000]}\n") if ux else ""
+        from app.services.nextgen_epic_qa_service import get_nextgen_epic_qa_service
+        try:
+            ux_block += await get_nextgen_epic_qa_service().dev_tests_block(d["key"], f"{d['summary']} {d['description'][:3000]}")
+        except Exception as exc:
+            logger.warning("dev tests block for %s failed: %s", d["key"], exc)
         prompt = f"""Write the BODY of a Playwright script that validates this ticket on the K1-NG dev environment.
 
 TICKET {d['key']} ({d['type']}): {d['summary']}
 {d['description'][:6000]}
 {ux_block}{await self.api_block()}
+The FIRST line of the body must be: await step('Sign in', () => login());
 The body runs inside an async function. Available (do not import anything, do not launch a browser):
   page, context            Playwright page/context, already open
   login()                  signs in with the QA account (call it first)
@@ -570,13 +800,16 @@ The body runs inside an async function. Available (do not import anything, do no
   expect.visible(selector), expect.text(words), expect.ok(condition, message)
   api(method, path, body?) authenticated K1-NG API call after login(), path under /api/v1 (e.g. api('GET', '/users'))
                            → {{status, ok, headers, body}}; never use page.request directly (no token → 401)
+  whoami()                 → {userId, tenantId, email} of the signed-in QA account (e.g. to place it in a test
+                           organisation with POST /users/{userId}/organisations, and take it out in Cleanup)
   log(...)                 console line
   CFG.url                  environment base URL (no trailing slash); main routes: {', '.join(DEFAULT_ROUTES)}
 
 Rules: Angular SPA that keeps server-sent-event streams open, so NEVER wait for 'networkidle' (it never
 happens) — navigate with open(route), then wait for the specific element you need; prefer getByRole/getByText/getByLabel over CSS;
 one step per acceptance criterion; read-only checks unless the ticket is about creating something — then create
-data named 'QA-HUB <timestamp>' and clean it up in a final step. Keep it under 120 lines."""
+data named 'QA-HUB <timestamp>' and clean it up in a final step. Keep it under 120 lines.
+{debugger_skill_block()}"""
         schema = {"type": "object", "properties": {"script": {"type": "string"}, "explanation": {"type": "string"},
                                                    "manual_checks": {"type": "array", "items": {"type": "string"}}},
                   "required": ["script", "explanation", "manual_checks"], "additionalProperties": False}
@@ -590,7 +823,7 @@ data named 'QA-HUB <timestamp>' and clean it up in a final step. Keep it under 1
             data.setdefault("manual_checks", [])
             data["model"] = cfg["grok"].get("model") or "grok-4"
         else:
-            data = await _claude(prompt, schema, max_tokens=8000)
+            data = await _claude_script(prompt, schema)
             data["model"] = "claude"
         data["provider"] = provider
         data["issue_key"] = d["key"]
@@ -685,7 +918,12 @@ Decide the most likely verdict:
 - unclear: the evidence is not enough — say what to look at
 Base every claim on the evidence above (quote the selector, the outline line, the API call). If the script is at fault,
 return a corrected FULL script body in fixed_script (same harness API, keep the passing steps); otherwise fixed_script is "".
-If it is a product bug, fill bug with a ready-to-file draft; otherwise leave its fields empty."""
+If it is a product bug, fill bug with a ready-to-file draft; otherwise leave its fields empty.
+Before product_bug, rule out every lesson of the skill below and name in evidence the lesson ids that match (e.g. "L-008").
+lesson: when the failure was NOT the product's fault and it teaches something the lessons do not already say, set
+worth_learning true and write it as a reusable, product-level rule (no run numbers in the rule; generic, not this ticket
+only). When an existing lesson already covers it, or it is a product bug, set worth_learning false.
+{debugger_skill_block()}"""
         content: list = [{"type": "text", "text": prompt_text}]
         if failed and failed.get("shot"):
             p = lab.screenshot_path(run_id, failed["shot"])
@@ -712,15 +950,23 @@ If it is a product bug, fill bug with a ready-to-file draft; otherwise leave its
                     "title": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}},
                     "expected": {"type": "string"}, "actual": {"type": "string"}, "severity": {"type": "string"}},
                     "required": ["title", "steps", "expected", "actual", "severity"], "additionalProperties": False},
+                "lesson": LESSON_SCHEMA,
             },
             "required": ["verdict", "confidence", "summary", "what_happened", "evidence", "root_cause", "next_steps",
-                         "fixed_script", "fix_explanation", "bug"],
+                         "fixed_script", "fix_explanation", "bug", "lesson"],
             "additionalProperties": False,
         }
         data = await _claude(content, schema, max_tokens=12000)
         data["failed_step"] = (failed or {}).get("name")
         data["generated_at"] = datetime.now(timezone.utc).isoformat()
         data["model"] = AI_MODEL
+        les = data.get("lesson") or {}
+        data["lesson_proposed"] = None
+        if les.get("worth_learning") and data.get("verdict") != "product_bug":
+            from app.services.nextgen_debugger_skill import propose
+            rec = propose({**les, "source": f"{run.get('issue_key') or run['name'][:60]} run #{run_id}"},
+                          run_id=run_id, issue_key=run.get("issue_key"))
+            data["lesson_proposed"] = rec and rec["id"]
         await lab.save_explanation(run_id, data)
         return data
 
@@ -1164,7 +1410,8 @@ Every item cites the message ids it comes from in `refs` (e.g. ["M12","M14"]). U
         out["environment"] = {"ok": env_up(env),
                               "detail": f"version {(env.get('version') or {}).get('version')} sha "
                                         f"{((env.get('version') or {}).get('gitSha') or '')[:8]}" if env.get("version") else env.get("error")}
-        out["qa_account"] = ({"ok": None, "detail": "no QA account configured"} if env.get("login") is None else
+        out["qa_account"] = ({"ok": None, "detail": env["login_skipped"]} if env.get("login_skipped") else
+                             {"ok": None, "detail": "no QA account configured"} if env.get("login") is None else
                              {"ok": env["login"].get("ok"), "detail": json.dumps(env["login"])[:300]})
         try:
             repo = self.hub._repo_dir(cfg)
